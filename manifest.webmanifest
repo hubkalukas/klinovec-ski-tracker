@@ -1,0 +1,17 @@
+{
+  "name": "Klínovec Ski Tracker",
+  "short_name": "Klínovec Ski",
+  "description": "GPS záznamník sjezdů na Klínovci s okamžitým vyhodnocením všech 9 segmentů a exportem do Stravy.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F7F6F2",
+  "theme_color": "#181A1F",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
