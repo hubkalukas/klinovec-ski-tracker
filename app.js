@@ -1,12 +1,17 @@
-import { KLINOVEC_SEGMENTS, PAREZOVKA_CR_TRACE } from './segments.js';
+import {
+  KLINOVEC_SEGMENTS,
+  KLINOVEC_LIFTS,
+  KLINOVEC_LANDMARKS,
+  PAREZOVKA_CR_TRACE
+} from './segments.js';
 
 const STORAGE_RUNS = 'klinovec_ski_runs_v1';
 const STORAGE_PRS = 'klinovec_ski_prs_v1';
 const STORAGE_TOKEN = 'klinovec_strava_token_v1';
 const STORAGE_THEME = 'klinovec_theme_v1';
 const STORAGE_VOICE = 'klinovec_voice_v1';
+const STORAGE_DRAFT = 'klinovec_ski_draft_v1';
 
-// Stav aplikace
 const state = {
   recording: false,
   paused: false,
@@ -16,40 +21,72 @@ const state = {
   wakeLock: null,
   voiceEnabled: localStorage.getItem(STORAGE_VOICE) !== 'off',
   clockTimer: null,
+  draftTimer: null,
   startTimestamp: 0,
   elapsedMs: 0,
   lastTickMs: 0,
 
-  points: [], // { t, lat, lng, alt, kmh, acc, distTotal }
+  points: [], // { t, lat, lng, alt, kmh, acc, distTotal, heading }
   totalDistM: 0,
   totalDropM: 0,
   maxSpeedKmh: 0,
   liveSpeedKmh: 0,
   liveAltM: 1233,
+  motionState: 'idle', // 'idle' | 'skiing' | 'lift'
+  runCount: 0,
+  currentDescentDropM: 0,
+  inDescent: false,
 
-  // Běžící pokusy v úsecích (může jich běžet více najednou, např. Pařezovka + Blue upper + Pařezovka 3)
-  activeEfforts: new Map(), // segId -> { seg, startTime, startDist, startIdx, maxKmh, points }
-  cooldowns: new Map(), // segId -> timestamp (aby se stejný úsek nespustil ihned znovu)
-  sessionEfforts: [], // dokončené úseky v aktuální jízdě
+  activeEfforts: new Map(), // segId -> { seg, startTime, startDist, maxKmh, halfAnnounced, points }
+  cooldowns: new Map(),
+  sessionEfforts: [],
   lastShownEffort: null,
+  recentBatchIds: [],
+
+  targetSegId: 11453807,
+  highlightedSegId: 11453807,
+  segmentFilter: 'all',
+
+  // Interaktivní stav velké mapy
+  mapZoom: 15.1,
+  mapCenterLat: 50.4012,
+  mapCenterLng: 12.9742,
+  mapFollow: true,
+  mapUseTiles: true, // true = OSM + OpenSnowMap, false = čistý offline režim
 
   prs: loadPrs(),
-  history: loadHistory(),
-  segmentFilter: 'all',
-  highlightedSegId: 11453807
+  history: loadHistory()
 };
 
-// DOM reference
 const $ = (id) => document.getElementById(id);
 const els = {
+  headerStatus: $('headerStatus'),
   voiceBtn: $('voiceBtn'),
   themeBtn: $('themeBtn'),
-  recState: $('recState'),
-  gpsStatus: $('gpsStatus'),
+
+  recoveryBanner: $('recoveryBanner'),
+  recoveryMeta: $('recoveryMeta'),
+  restoreRunBtn: $('restoreRunBtn'),
+  discardRunBtn: $('discardRunBtn'),
+
+  targetSegSelect: $('targetSegSelect'),
   recTimer: $('recTimer'),
+  gaugeFill: $('gaugeFill'),
+  gaugeCrArc: $('gaugeCrArc'),
+  gaugeCrTick: $('gaugeCrTick'),
+  liveSpeed: $('liveSpeed'),
+  motionBadge: $('motionBadge'),
+  gateProximity: $('gateProximity'),
+  maxSpeed: $('maxSpeed'),
+  runsDrop: $('runsDrop'),
+  totalDist: $('totalDist'),
+  liveAlt: $('liveAlt'),
+
   startBtn: $('startBtn'),
   pauseBtn: $('pauseBtn'),
   stopBtn: $('stopBtn'),
+  recState: $('recState'),
+  gpsStatus: $('gpsStatus'),
   demoSelect: $('demoSelect'),
   demoBtn: $('demoBtn'),
 
@@ -63,15 +100,10 @@ const els = {
   activeSegTarget: $('activeSegTarget'),
   activeSegDelta: $('activeSegDelta'),
 
-  liveSpeed: $('liveSpeed'),
-  maxSpeed: $('maxSpeed'),
-  totalDist: $('totalDist'),
-  liveAlt: $('liveAlt'),
-  totalDrop: $('totalDrop'),
-
   instantResultCard: $('instantResultCard'),
   resSegName: $('resSegName'),
   resVerdict: $('resVerdict'),
+  resSiblingsBar: $('resSiblingsBar'),
   closeResultBtn: $('closeResultBtn'),
   resTime: $('resTime'),
   resCrDiff: $('resCrDiff'),
@@ -81,14 +113,22 @@ const els = {
   resSplitsTable: $('resSplitsTable'),
   resultCanvas: $('resultCanvas'),
 
-  liveMapCanvas: $('liveMapCanvas'),
+  openFullMapBtn: $('openFullMapBtn'),
   pointsCount: $('pointsCount'),
+  miniMapCanvas: $('miniMapCanvas'),
   sessionEffortsCount: $('sessionEffortsCount'),
   sessionEffortsList: $('sessionEffortsList'),
 
-  overviewMapCanvas: $('overviewMapCanvas'),
-  segmentsList: $('segmentsList'),
+  mapModeDesc: $('mapModeDesc'),
+  mapTileToggle: $('mapTileToggle'),
+  mapFollowBtn: $('mapFollowBtn'),
+  mapZoomInBtn: $('mapZoomInBtn'),
+  mapZoomOutBtn: $('mapZoomOutBtn'),
+  mapFitBtn: $('mapFitBtn'),
+  fullMapCanvas: $('fullMapCanvas'),
+  mapSegmentStrip: $('mapSegmentStrip'),
 
+  segmentsList: $('segmentsList'),
   stravaTokenInput: $('stravaTokenInput'),
   saveTokenBtn: $('saveTokenBtn'),
   clearTokenBtn: $('clearTokenBtn'),
@@ -97,7 +137,9 @@ const els = {
   historyList: $('historyList')
 };
 
-// Pomocné funkce pro formátování a výpočty
+// ==========================================
+// POMOCNÉ FUNKCE & GEOMETRIE
+// ==========================================
 function haversineM(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const toRad = (d) => (d * Math.PI) / 180;
@@ -109,13 +151,42 @@ function haversineM(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function fmtSec(sec, decimals = 1) {
+function bearingRad(lat1, lon1, lat2, lon2) {
+  const cosLat = Math.cos(((lat1 + lat2) * 0.5 * Math.PI) / 180);
+  const dx = (lon2 - lon1) * cosLat;
+  const dy = lat2 - lat1;
+  return Math.atan2(dx, dy);
+}
+
+// Přesná lineární interpolace průjezdu nejbližším bodem u GPS brány
+function interpolateGateTime(prevPt, curPt, gateLat, gateLng) {
+  if (!prevPt) return curPt.t;
+  const cosLat = Math.cos((gateLat * Math.PI) / 180);
+  const ax = (prevPt.lng - gateLng) * cosLat;
+  const ay = prevPt.lat - gateLat;
+  const bx = (curPt.lng - gateLng) * cosLat;
+  const by = curPt.lat - gateLat;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-14) return curPt.t;
+  const frac = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+  return prevPt.t + (curPt.t - prevPt.t) * frac;
+}
+
+function speedToColor(kmh) {
+  if (kmh >= 78) return '#DC2626';
+  if (kmh >= 50) return '#EA580C';
+  return '#2563EB';
+}
+
+function fmtSec(sec, dec = 1) {
   if (sec === null || sec === undefined || Number.isNaN(sec)) return 'bez času';
   const s = Math.max(0, sec);
   const mins = Math.floor(s / 60);
   const rem = s - mins * 60;
-  if (mins === 0) return `${rem.toFixed(decimals).replace('.', ',')} s`;
-  const padded = rem < 10 ? `0${rem.toFixed(decimals)}` : rem.toFixed(decimals);
+  if (mins === 0) return `${rem.toFixed(dec).replace('.', ',')} s`;
+  const padded = rem < 10 ? `0${rem.toFixed(dec)}` : rem.toFixed(dec);
   return `${mins}:${padded.replace('.', ',')}`;
 }
 
@@ -123,8 +194,7 @@ function fmtSecWhole(sec) {
   if (sec === null || sec === undefined) return 'bez PR';
   const mins = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
-  if (mins === 0) return `${rem} s`;
-  return `${mins}:${String(rem).padStart(2, '0')}`;
+  return mins === 0 ? `${rem} s` : `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
 function fmtClockHms(ms) {
@@ -145,8 +215,7 @@ function loadPrs() {
     if (s.initialPrSec !== null) base[s.id] = s.initialPrSec;
   }
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_PRS) || '{}');
-    return { ...base, ...saved };
+    return { ...base, ...JSON.parse(localStorage.getItem(STORAGE_PRS) || '{}') };
   } catch {
     return base;
   }
@@ -168,91 +237,26 @@ function saveHistory() {
   localStorage.setItem(STORAGE_RUNS, JSON.stringify(state.history.slice(0, 30)));
 }
 
+// ==========================================
+// HLASOVÉ HLÁŠENÍ & WAKE LOCK
+// ==========================================
 function speak(text) {
   if (!state.voiceEnabled) return;
   if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.speakCzech === 'function') {
     try {
       window.AndroidSkiBridge.speakCzech(text);
       return;
-    } catch {
-      // Fallback na Web Speech API
-    }
+    } catch {}
   }
   if (!('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'cs-CZ';
-    u.rate = 1.05;
+    u.rate = 1.06;
     window.speechSynthesis.speak(u);
-  } catch {
-    // Hlasová syntéza nemusí být dostupná
-  }
+  } catch {}
 }
-
-async function acquireWakeLock() {
-  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.setKeepScreenOn === 'function') {
-    try { window.AndroidSkiBridge.setKeepScreenOn(true); } catch {}
-  }
-  if ('wakeLock' in navigator) {
-    try {
-      state.wakeLock = await navigator.wakeLock.request('screen');
-    } catch {
-      // Ignorovat, pokud prohlížeč zamítne
-    }
-  }
-}
-
-function releaseWakeLock() {
-  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.setKeepScreenOn === 'function') {
-    try { window.AndroidSkiBridge.setKeepScreenOn(false); } catch {}
-  }
-  if (state.wakeLock) {
-    state.wakeLock.release().catch(() => {});
-    state.wakeLock = null;
-  }
-}
-
-// Přepínání záložek a tématu
-document.querySelectorAll('.tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('is-active'));
-    document.querySelectorAll('.view').forEach((v) => v.classList.remove('is-active'));
-    btn.classList.add('is-active');
-    const target = $(`tab-${btn.dataset.tab}`);
-    if (target) target.classList.add('is-active');
-    if (btn.dataset.tab === 'segments') {
-      renderSegmentsList();
-      requestAnimationFrame(drawOverviewMap);
-    }
-    if (btn.dataset.tab === 'history') {
-      renderHistory();
-    }
-    if (btn.dataset.tab === 'ride') {
-      requestAnimationFrame(() => {
-        drawLiveMap();
-        if (state.lastShownEffort) drawResultCanvas(state.lastShownEffort);
-      });
-    }
-  });
-});
-
-function initTheme() {
-  const saved = localStorage.getItem(STORAGE_THEME);
-  if (saved === 'dark') {
-    document.body.classList.add('dark');
-    els.themeBtn.textContent = 'Světlý';
-  }
-}
-
-els.themeBtn.addEventListener('click', () => {
-  const isDark = document.body.classList.toggle('dark');
-  localStorage.setItem(STORAGE_THEME, isDark ? 'dark' : 'light');
-  els.themeBtn.textContent = isDark ? 'Světlý' : 'Tmavý';
-  drawLiveMap();
-  drawOverviewMap();
-  if (state.lastShownEffort) drawResultCanvas(state.lastShownEffort);
-});
 
 function stopSpeakingNow() {
   if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.stopSpeaking === 'function') {
@@ -269,12 +273,73 @@ function updateVoiceBtnUI() {
   els.voiceBtn.classList.toggle('is-muted', !state.voiceEnabled);
 }
 
+async function acquireWakeLock() {
+  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.setKeepScreenOn === 'function') {
+    try { window.AndroidSkiBridge.setKeepScreenOn(true); } catch {}
+  }
+  if ('wakeLock' in navigator) {
+    try { state.wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  }
+}
+
+function releaseWakeLock() {
+  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.setKeepScreenOn === 'function') {
+    try { window.AndroidSkiBridge.setKeepScreenOn(false); } catch {}
+  }
+  if (state.wakeLock) {
+    state.wakeLock.release().catch(() => {});
+    state.wakeLock = null;
+  }
+}
+
+// ==========================================
+// NAVIGACE, TÉMA & ZÁLOHA ROZJETÉ JÍZDY
+// ==========================================
+function switchTab(tabName) {
+  document.querySelectorAll('.tab, .bnav-btn').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.view').forEach((v) => {
+    v.classList.toggle('is-active', v.id === `tab-${tabName}`);
+  });
+  if (tabName === 'map') {
+    requestAnimationFrame(() => drawMapCanvas(els.fullMapCanvas, true));
+  } else if (tabName === 'ride') {
+    requestAnimationFrame(() => {
+      drawMapCanvas(els.miniMapCanvas, false);
+      if (state.lastShownEffort) drawResultCanvas(state.lastShownEffort);
+    });
+  } else if (tabName === 'segments') {
+    renderSegmentsList();
+  } else if (tabName === 'history') {
+    renderHistory();
+  }
+}
+
+document.querySelectorAll('.tab, .bnav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+els.openFullMapBtn.addEventListener('click', () => switchTab('map'));
+
+function initTheme() {
+  if (localStorage.getItem(STORAGE_THEME) === 'dark') {
+    document.body.classList.add('dark');
+    els.themeBtn.textContent = 'Světlý';
+  }
+}
+
+els.themeBtn.addEventListener('click', () => {
+  const isDark = document.body.classList.toggle('dark');
+  localStorage.setItem(STORAGE_THEME, isDark ? 'dark' : 'light');
+  els.themeBtn.textContent = isDark ? 'Světlý' : 'Tmavý';
+  redrawAllCanvases();
+});
+
 els.voiceBtn.addEventListener('click', () => {
   state.voiceEnabled = !state.voiceEnabled;
   localStorage.setItem(STORAGE_VOICE, state.voiceEnabled ? 'on' : 'off');
-  if (!state.voiceEnabled) {
-    stopSpeakingNow();
-  }
+  if (!state.voiceEnabled) stopSpeakingNow();
   updateVoiceBtnUI();
 });
 
@@ -282,7 +347,100 @@ els.closeResultBtn.addEventListener('click', () => {
   els.instantResultCard.hidden = true;
 });
 
-// Spuštění reálného GPS záznamu
+function saveDraftBackup() {
+  if (!state.recording || state.demoMode || state.points.length < 3) return;
+  try {
+    const draft = buildRunObject('Klínovec (obnovená jízda)');
+    localStorage.setItem(STORAGE_DRAFT, JSON.stringify(draft));
+  } catch {}
+}
+
+function checkDraftRecovery() {
+  try {
+    const raw = localStorage.getItem(STORAGE_DRAFT);
+    if (!raw) return;
+    const draft = JSON.parse(raw);
+    if (!draft || !draft.points || draft.points.length < 3) {
+      localStorage.removeItem(STORAGE_DRAFT);
+      return;
+    }
+    els.recoveryBanner.hidden = false;
+    els.recoveryMeta.textContent = `${fmtNum(draft.distanceM / 1000, 2)} km · max ${fmtNum(draft.maxSpeedKmh, 1)} km/h · ${draft.points.length} GPS bodů`;
+    els.restoreRunBtn.onclick = () => {
+      state.history.unshift(draft);
+      saveHistory();
+      localStorage.removeItem(STORAGE_DRAFT);
+      els.recoveryBanner.hidden = true;
+      renderHistory();
+      switchTab('history');
+    };
+    els.discardRunBtn.onclick = () => {
+      localStorage.removeItem(STORAGE_DRAFT);
+      els.recoveryBanner.hidden = true;
+    };
+  } catch {}
+}
+
+// ==========================================
+// OBLOUKOVÝ RYCHLOMĚR (0–110 km/h)
+// ==========================================
+const GAUGE_ARC_LEN = Math.PI * 102; // poloměr 102 px
+
+function updateGauge(kmh) {
+  const maxGauge = 110;
+  const clamped = Math.max(0, Math.min(maxGauge, kmh));
+  const frac = clamped / maxGauge;
+  const targetSeg = KLINOVEC_SEGMENTS.find((s) => s.id === state.targetSegId) || KLINOVEC_SEGMENTS[0];
+  const crFrac = Math.min(1, targetSeg.crSpeedKmh / maxGauge);
+
+  els.gaugeFill.style.strokeDasharray = `${GAUGE_ARC_LEN}`;
+  els.gaugeFill.style.strokeDashoffset = `${GAUGE_ARC_LEN * (1 - frac)}`;
+  els.gaugeFill.style.stroke = kmh >= targetSeg.crSpeedKmh ? '#15803D' : speedToColor(kmh);
+
+  // Zelený úsek nad CR rychlostí
+  const crZoneLen = GAUGE_ARC_LEN * (1 - crFrac);
+  els.gaugeCrArc.style.strokeDasharray = `${crZoneLen} ${GAUGE_ARC_LEN}`;
+  els.gaugeCrArc.style.strokeDashoffset = `${-(GAUGE_ARC_LEN * crFrac)}`;
+
+  // Ryska pro CR rychlost na oblouku
+  const angle = Math.PI * (1 - crFrac); // PI = vlevo (0 km/h), 0 = vpravo (110 km/h)
+  const x1 = 130 + Math.cos(angle) * 92;
+  const y1 = 128 - Math.sin(angle) * 92;
+  const x2 = 130 + Math.cos(angle) * 112;
+  const y2 = 128 - Math.sin(angle) * 112;
+  els.gaugeCrTick.setAttribute('x1', x1.toFixed(1));
+  els.gaugeCrTick.setAttribute('y1', y1.toFixed(1));
+  els.gaugeCrTick.setAttribute('x2', x2.toFixed(1));
+  els.gaugeCrTick.setAttribute('y2', y2.toFixed(1));
+}
+
+// ==========================================
+// ZÁZNAM JÍZDY & GPS
+// ==========================================
+function buildRunObject(customTitle) {
+  const durationSec = Math.max(1, Math.round(state.elapsedMs / 1000));
+  return {
+    id: `run_${Date.now()}`,
+    createdAt: new Date(state.startTimestamp).toISOString(),
+    title: customTitle || (state.demoMode ? 'Klínovec (Demo jízda)' : 'Klínovec alpské lyžování'),
+    isDemo: state.demoMode,
+    durationSec,
+    distanceM: Math.round(state.totalDistM),
+    dropM: Math.round(state.totalDropM),
+    runCount: state.runCount,
+    maxSpeedKmh: +state.maxSpeedKmh.toFixed(1),
+    efforts: state.sessionEfforts.map((e) => ({
+      segId: e.segId,
+      segName: e.segName,
+      timeSec: e.timeSec,
+      avgKmh: e.avgKmh,
+      maxKmh: e.maxKmh,
+      crDiffSec: e.crDiffSec
+    })),
+    points: state.points.map((p) => [p.t, +p.lat.toFixed(6), +p.lng.toFixed(6), +p.alt.toFixed(1)])
+  };
+}
+
 function startRecording(isDemo = false) {
   stopDemoLoop();
   state.recording = true;
@@ -296,10 +454,15 @@ function startRecording(isDemo = false) {
   state.totalDropM = 0;
   state.maxSpeedKmh = 0;
   state.liveSpeedKmh = 0;
+  state.motionState = 'idle';
+  state.runCount = 0;
+  state.currentDescentDropM = 0;
+  state.inDescent = false;
   state.activeEfforts.clear();
   state.cooldowns.clear();
   state.sessionEfforts = [];
   state.lastShownEffort = null;
+  state.recentBatchIds = [];
 
   els.instantResultCard.hidden = true;
   els.activeSegmentBanner.hidden = true;
@@ -308,6 +471,7 @@ function startRecording(isDemo = false) {
   els.stopBtn.hidden = false;
   els.pauseBtn.textContent = 'Pauza';
   els.recState.textContent = isDemo ? 'Běží demo simulace' : 'Záznam aktivní (GPS)';
+  els.headerStatus.textContent = isDemo ? 'Demo simulace běží' : 'Záznam GPS aktivní';
 
   updateRideStatsUI();
   renderSessionEfforts();
@@ -324,9 +488,12 @@ function startRecording(isDemo = false) {
     }
   }, 200);
 
+  clearInterval(state.draftTimer);
+  state.draftTimer = setInterval(saveDraftBackup, 10000);
+
   if (!isDemo) {
     if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.startNativeGps === 'function') {
-      els.gpsStatus.textContent = 'Android GPS: čekám na signál ze satelitů...';
+      els.gpsStatus.textContent = 'Android GPS: hledám satelity...';
       try {
         window.AndroidSkiBridge.startNativeGps();
       } catch (e) {
@@ -335,16 +502,16 @@ function startRecording(isDemo = false) {
       return;
     }
     if (!('geolocation' in navigator)) {
-      els.gpsStatus.textContent = 'GPS není v tomto prohlížeči podporováno (použij Demo).';
+      els.gpsStatus.textContent = 'GPS není podporováno (použij Demo).';
       return;
     }
-    els.gpsStatus.textContent = 'GPS: zaměřuji polohu na Klínovci...';
+    els.gpsStatus.textContent = 'GPS: zaměřuji polohu...';
     state.watchId = navigator.geolocation.watchPosition(
       (pos) => {
         if (state.paused || !state.recording) return;
         const { latitude, longitude, altitude, speed, accuracy } = pos.coords;
-        els.gpsStatus.textContent = `GPS: přesnost ±${Math.round(accuracy)} m`;
-        if (accuracy > 45 && state.points.length > 0) return; // filtr hrubého skoku GPS
+        els.gpsStatus.textContent = `GPS ±${Math.round(accuracy)} m`;
+        if (accuracy > 45 && state.points.length > 0) return;
         ingestPoint({
           t: pos.timestamp || Date.now(),
           lat: latitude,
@@ -355,7 +522,7 @@ function startRecording(isDemo = false) {
         });
       },
       (err) => {
-        els.gpsStatus.textContent = `Chyba GPS: ${err.message}. Pro mobil je potřeba HTTPS nebo localhost.`;
+        els.gpsStatus.textContent = `Chyba GPS: ${err.message}`;
       },
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
     );
@@ -381,31 +548,12 @@ function stopAndSaveRecording() {
     state.watchId = null;
   }
   clearInterval(state.clockTimer);
+  clearInterval(state.draftTimer);
   releaseWakeLock();
+  localStorage.removeItem(STORAGE_DRAFT);
 
-  const durationSec = Math.max(1, Math.round(state.elapsedMs / 1000));
   if (state.points.length >= 2) {
-    const run = {
-      id: `run_${Date.now()}`,
-      createdAt: new Date(state.startTimestamp).toISOString(),
-      title: state.demoMode ? 'Klínovec (Demo jízda)' : 'Klínovec alpské lyžování',
-      isDemo: state.demoMode,
-      durationSec,
-      distanceM: Math.round(state.totalDistM),
-      dropM: Math.round(state.totalDropM),
-      maxSpeedKmh: +state.maxSpeedKmh.toFixed(1),
-      efforts: state.sessionEfforts.map((e) => ({
-        segId: e.segId,
-        segName: e.segName,
-        timeSec: e.timeSec,
-        avgKmh: e.avgKmh,
-        maxKmh: e.maxKmh,
-        crDiffSec: e.crDiffSec
-      })),
-      // Uložíme kompaktní GPS body pro pozdější GPX export do Stravy
-      points: state.points.map((p) => [p.t, +p.lat.toFixed(6), +p.lng.toFixed(6), +p.alt.toFixed(1)])
-    };
-    state.history.unshift(run);
+    state.history.unshift(buildRunObject());
     saveHistory();
   }
 
@@ -418,16 +566,17 @@ function stopAndSaveRecording() {
   els.startBtn.hidden = false;
   els.pauseBtn.hidden = true;
   els.stopBtn.hidden = true;
-  els.recState.textContent = state.points.length >= 2 ? 'Jízda uložena (připraveno pro export do Stravy)' : 'Záznam ukončen';
+  els.recState.textContent = state.points.length >= 2 ? 'Jízda uložena (připraveno pro Stravu)' : 'Záznam ukončen';
   els.gpsStatus.textContent = 'GPS: neaktivní';
+  els.headerStatus.textContent = 'GPS připraveno · 9 sjezdových úseků';
   renderHistory();
 }
 
-// Zpracování každého GPS bodu a detekce všech 9 klínoveckých bran
 function ingestPoint(raw) {
   const prev = state.points[state.points.length - 1];
   let stepDist = 0;
   let kmh = raw.kmh;
+  let heading = prev ? prev.heading : 0;
 
   if (prev) {
     stepDist = haversineM(prev.lat, prev.lng, raw.lat, raw.lng);
@@ -435,11 +584,29 @@ function ingestPoint(raw) {
     if (kmh === null || kmh === undefined) {
       kmh = (stepDist / dtSec) * 3.6;
     }
-    // Ochrana proti extrémnímu GPS skoku
     if (kmh > 145) return;
+    if (stepDist > 1.5) heading = bearingRad(prev.lat, prev.lng, raw.lat, raw.lng);
     state.totalDistM += stepDist;
-    if (prev.alt > raw.alt) {
-      state.totalDropM += prev.alt - raw.alt;
+
+    const dAlt = raw.alt - prev.alt;
+    if (dAlt < 0) {
+      state.totalDropM += -dAlt;
+      state.currentDescentDropM += -dAlt;
+    }
+
+    // Automatická detekce: sjezd vs. lanovka vs. klid + počítání sjezdů
+    if (kmh > 18 && dAlt <= 1.2) {
+      state.motionState = 'skiing';
+      if (!state.inDescent && state.currentDescentDropM > 25) {
+        state.inDescent = true;
+        state.runCount++;
+      }
+    } else if (kmh >= 5 && kmh <= 22 && dAlt > 0.35) {
+      state.motionState = 'lift';
+      state.inDescent = false;
+      state.currentDescentDropM = 0;
+    } else if (kmh < 4) {
+      state.motionState = 'idle';
     }
   } else {
     kmh = kmh || 0;
@@ -452,20 +619,26 @@ function ingestPoint(raw) {
     alt: raw.alt,
     kmh: Math.max(0, kmh),
     acc: raw.acc || 5,
-    distTotal: state.totalDistM
+    distTotal: state.totalDistM,
+    heading
   };
   state.points.push(pt);
   state.liveSpeedKmh = pt.kmh;
   state.liveAltM = pt.alt;
   if (pt.kmh > state.maxSpeedKmh) state.maxSpeedKmh = pt.kmh;
 
-  processSegmentGates(pt, state.points.length - 1);
+  if (state.mapFollow) {
+    state.mapCenterLat = pt.lat;
+    state.mapCenterLng = pt.lng;
+  }
+
+  processSegmentGates(prev, pt);
   updateRideStatsUI();
   updateActiveSegmentBanner();
-  drawLiveMap();
+  redrawAllCanvases();
 }
 
-function processSegmentGates(pt, ptIdx) {
+function processSegmentGates(prevPt, pt) {
   const now = pt.t;
 
   for (const seg of KLINOVEC_SEGMENTS) {
@@ -476,14 +649,18 @@ function processSegmentGates(pt, ptIdx) {
       if (now < coolUntil) continue;
       const dStart = haversineM(pt.lat, pt.lng, seg.start[0], seg.start[1]);
       if (dStart <= seg.gateRadiusM) {
+        const exactStart = interpolateGateTime(prevPt, pt, seg.start[0], seg.start[1]);
         state.activeEfforts.set(seg.id, {
           seg,
-          startTime: pt.t,
+          startTime: exactStart,
           startDist: pt.distTotal,
-          startIdx: ptIdx,
           maxKmh: pt.kmh,
+          halfAnnounced: false,
           points: [pt]
         });
+        if (seg.id === state.targetSegId) {
+          speak(`Start ${seg.shortName}`);
+        }
       }
     } else {
       active.points.push(pt);
@@ -493,15 +670,26 @@ function processSegmentGates(pt, ptIdx) {
       const coveredDist = pt.distTotal - active.startDist;
       const dEnd = haversineM(pt.lat, pt.lng, seg.end[0], seg.end[1]);
 
-      // Zrušit pokus pokud uživatel jel jinam nebo vypršel časový limit (15 min)
+      // Hlasový mezičas v polovině hlavního cílového úseku
+      if (!active.halfAnnounced && seg.id === state.targetSegId && coveredDist >= seg.distanceM * 0.5) {
+        active.halfAnnounced = true;
+        const targetHalf = seg.crSplits ? seg.crSplits[2].crSec : seg.crSec * 0.5;
+        const delta = elapsedSec - targetHalf;
+        if (delta <= 0) {
+          speak(`Půlka, náskok ${Math.abs(delta).toFixed(1)} sekundy.`);
+        } else {
+          speak(`Půlka, ztráta ${delta.toFixed(1)} sekundy.`);
+        }
+      }
+
       if (elapsedSec > 900 || coveredDist > seg.distanceM * 1.9) {
         state.activeEfforts.delete(seg.id);
         continue;
       }
 
-      // Průjezd cílovou bránou po ujetí alespoň 60 % délky segmentu
-      if (dEnd <= seg.gateRadiusM + 10 && coveredDist >= seg.distanceM * 0.6) {
-        finishSegmentEffort(active, pt);
+      if (dEnd <= seg.gateRadiusM + 10 && coveredDist >= seg.distanceM * 0.62) {
+        const exactEnd = interpolateGateTime(prevPt, pt, seg.end[0], seg.end[1]);
+        finishSegmentEffort(active, pt, exactEnd);
         state.activeEfforts.delete(seg.id);
         state.cooldowns.set(seg.id, now + 35000);
       }
@@ -509,9 +697,9 @@ function processSegmentGates(pt, ptIdx) {
   }
 }
 
-function finishSegmentEffort(active, endPt) {
+function finishSegmentEffort(active, endPt, exactEndTime) {
   const seg = active.seg;
-  const timeSec = Math.max(1, (endPt.t - active.startTime) / 1000);
+  const timeSec = Math.max(1, (exactEndTime - active.startTime) / 1000);
   const actualDist = Math.max(50, endPt.distTotal - active.startDist);
   const avgKmh = (actualDist / timeSec) * 3.6;
   const maxKmh = Math.max(active.maxKmh, avgKmh);
@@ -529,7 +717,6 @@ function finishSegmentEffort(active, endPt) {
     prDiffSec = +(timeSec - prevPr).toFixed(1);
   }
 
-  // Výpočet mezičasů pro segmenty s definovanými CR mezičasy (Pařezovka)
   let splits = null;
   if (seg.crSplits) {
     splits = seg.crSplits.map((sp) => {
@@ -541,22 +728,24 @@ function finishSegmentEffort(active, endPt) {
           break;
         }
       }
-      const myCumSec = +((matchPt.t - active.startTime) / 1000).toFixed(1);
-      const diff = +(myCumSec - sp.crSec).toFixed(1);
+      const myCumSec = +Math.max(0.5, (matchPt.t - active.startTime) / 1000).toFixed(1);
       return {
         label: sp.label,
         mySec: myCumSec,
         crSec: sp.crSec,
-        diff
+        diff: +(myCumSec - sp.crSec).toFixed(1)
       };
     });
   }
 
   const effort = {
     id: `eff_${Date.now()}_${seg.id}`,
+    finishedAt: endPt.t,
     segId: seg.id,
     segName: seg.name,
+    shortName: seg.shortName,
     piste: seg.piste,
+    distanceM: seg.distanceM,
     timeSec: +timeSec.toFixed(1),
     avgKmh: +avgKmh.toFixed(1),
     maxKmh: +maxKmh.toFixed(1),
@@ -572,19 +761,27 @@ function finishSegmentEffort(active, endPt) {
   };
 
   state.sessionEfforts.unshift(effort);
-  state.lastShownEffort = effort;
-  showInstantResult(effort);
+  // Seskupit segmenty dokončené během posledních 25 s do jedné jízdy
+  state.recentBatchIds = state.sessionEfforts
+    .filter((e) => Math.abs(e.finishedAt - effort.finishedAt) < 45000)
+    .sort((a, b) => b.distanceM - a.distanceM)
+    .map((e) => e.id);
+
+  // Vždy preferovat zobrazení nejdelšího celého segmentu (např. Pařezovka 1,29 km před krátkým Red lower part)
+  const mainEffort = state.sessionEfforts.find((e) => e.id === state.recentBatchIds[0]) || effort;
+  state.lastShownEffort = mainEffort;
+  showInstantResult(mainEffort);
   renderSessionEfforts();
   renderSegmentsList();
 
-  // Hlasové ohlášení ihned po projetí cíle
-  const spokenName = seg.name.replace('[Klínovec]', '').trim();
-  if (crDiffSec <= 0) {
-    speak(`${spokenName} dokončena. Čas ${Math.round(timeSec)} sekund. Nový rekord, o ${Math.abs(crDiffSec).toFixed(1)} sekundy rychlejší než první místo!`);
-  } else if (timeSec <= seg.top10Sec) {
-    speak(`${spokenName}. Čas ${Math.round(timeSec)} sekund. Top deset, ztráta na rekord ${crDiffSec.toFixed(1)} sekundy.`);
-  } else {
-    speak(`${spokenName}. Čas ${Math.round(timeSec)} sekund, průměr ${Math.round(avgKmh)} kilometrů v hodině.`);
+  if (effort.id === mainEffort.id || state.recentBatchIds.length === 1) {
+    if (crDiffSec <= 0) {
+      speak(`${seg.shortName} v cíli! Čas ${Math.round(timeSec)} sekund. Nový rekord, rychlejší o ${Math.abs(crDiffSec).toFixed(1)} sekundy!`);
+    } else if (timeSec <= seg.top10Sec) {
+      speak(`${seg.shortName}. Čas ${Math.round(timeSec)} sekund, TOP 10. Na rekord chybí ${crDiffSec.toFixed(1)} sekundy.`);
+    } else {
+      speak(`${seg.shortName}. Čas ${Math.round(timeSec)} sekund, průměr ${Math.round(avgKmh)} kilometrů v hodině.`);
+    }
   }
 }
 
@@ -594,14 +791,39 @@ function showInstantResult(effort) {
   els.resSegName.textContent = `${effort.segName} (${effort.piste})`;
 
   if (effort.crDiffSec <= 0) {
-    els.resVerdict.textContent = `Překonaný rekord CR o ${fmtNum(Math.abs(effort.crDiffSec))} s! Nezapomeň při nahrání na Stravu nastavit viditelnost Všichni.`;
+    els.resVerdict.textContent = `Překonaný rekord CR o ${fmtNum(Math.abs(effort.crDiffSec))} s!`;
     els.resVerdict.className = 'verdict-text is-fast';
   } else if (effort.timeSec <= effort.top10Sec) {
     els.resVerdict.textContent = `Čas v TOP 10. Na 1. místo (CR) chybí ${fmtNum(effort.crDiffSec)} s.`;
     els.resVerdict.className = 'verdict-text is-close';
   } else {
-    els.resVerdict.textContent = `Dojeto. Na CR (${fmtSecWhole(effort.crSec)}) chybí ${fmtNum(effort.crDiffSec)} s, na TOP 10 (${fmtSecWhole(effort.top10Sec)}) chybí ${fmtNum(effort.timeSec - effort.top10Sec)} s.`;
+    els.resVerdict.textContent = `Dojeto. Na CR (${fmtSecWhole(effort.crSec)}) chybí ${fmtNum(effort.crDiffSec)} s.`;
     els.resVerdict.className = 'verdict-text';
+  }
+
+  // Přepínač překrývajících se segmentů ze stejné jízdy
+  const siblings = state.recentBatchIds
+    .map((id) => state.sessionEfforts.find((e) => e.id === id))
+    .filter(Boolean);
+  if (siblings.length > 1) {
+    els.resSiblingsBar.hidden = false;
+    els.resSiblingsBar.innerHTML = siblings
+      .map(
+        (s) =>
+          `<button type="button" class="sibling-btn ${s.id === effort.id ? 'is-active' : ''}" data-sib-id="${s.id}">${s.shortName} · ${fmtSec(s.timeSec, 1)}</button>`
+      )
+      .join('');
+    els.resSiblingsBar.querySelectorAll('.sibling-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const picked = state.sessionEfforts.find((e) => e.id === btn.dataset.sibId);
+        if (picked) {
+          state.lastShownEffort = picked;
+          showInstantResult(picked);
+        }
+      });
+    });
+  } else {
+    els.resSiblingsBar.hidden = true;
   }
 
   els.resTime.textContent = fmtSec(effort.timeSec, 1);
@@ -610,7 +832,7 @@ function showInstantResult(effort) {
   els.resSpeeds.textContent = `${fmtNum(effort.avgKmh)} / ${fmtNum(effort.maxKmh)} km/h`;
 
   if (effort.isNewPr) {
-    els.resPrDiff.textContent = effort.prDiffSec !== null ? `Nový PR (${fmtNum(effort.prDiffSec)} s)` : 'První uložený PR';
+    els.resPrDiff.textContent = effort.prDiffSec !== null ? `Nový PR (${fmtNum(effort.prDiffSec)} s)` : 'Nový PR';
     els.resPrDiff.className = 'mono is-fast';
   } else {
     els.resPrDiff.textContent = `PR ${fmtSec(effort.prevPr, 1)} (+${fmtNum(effort.prDiffSec)} s)`;
@@ -639,11 +861,43 @@ function showInstantResult(effort) {
 
 function updateRideStatsUI() {
   els.liveSpeed.textContent = fmtNum(state.liveSpeedKmh, 1);
+  updateGauge(state.liveSpeedKmh);
   els.maxSpeed.textContent = `${fmtNum(state.maxSpeedKmh, 1)} km/h`;
+  els.runsDrop.textContent = `${state.runCount}x · ${Math.round(state.totalDropM)} m`;
   els.totalDist.textContent = `${fmtNum(state.totalDistM / 1000, 2)} km`;
   els.liveAlt.textContent = `${Math.round(state.liveAltM)} m`;
-  els.totalDrop.textContent = `${Math.round(state.totalDropM)} m`;
-  els.pointsCount.textContent = `${state.points.length} GPS bodů`;
+  els.pointsCount.textContent = `${state.points.length} bodů`;
+
+  const motionMap = {
+    idle: ['Klid', 'motion-label'],
+    skiing: ['Sjezd', 'motion-label is-skiing'],
+    lift: ['Lanovka', 'motion-label is-lift']
+  };
+  const [mText, mCls] = motionMap[state.motionState] || motionMap.idle;
+  els.motionBadge.textContent = mText;
+  els.motionBadge.className = mCls;
+
+  // Vzdálenost ke startu vybraného cílového segmentu
+  const targetSeg = KLINOVEC_SEGMENTS.find((s) => s.id === state.targetSegId);
+  const lastPt = state.points[state.points.length - 1];
+  if (targetSeg && lastPt) {
+    if (state.activeEfforts.has(targetSeg.id)) {
+      els.gateProximity.textContent = `Jedeš v měřeném úseku ${targetSeg.shortName}!`;
+      els.gateProximity.className = 'proximity-line is-ready';
+    } else {
+      const dStart = Math.round(haversineM(lastPt.lat, lastPt.lng, targetSeg.start[0], targetSeg.start[1]));
+      if (dStart < 100) {
+        els.gateProximity.textContent = `U startu ${targetSeg.shortName} (${dStart} m) — rozjeď se naplno!`;
+        els.gateProximity.className = 'proximity-line is-ready';
+      } else {
+        els.gateProximity.textContent = `Start ${targetSeg.shortName}: ${dStart > 999 ? fmtNum(dStart / 1000, 2) + ' km' : dStart + ' m'} · CR ${fmtSecWhole(targetSeg.crSec)}`;
+        els.gateProximity.className = 'proximity-line';
+      }
+    }
+  } else if (targetSeg) {
+    els.gateProximity.textContent = `Cíl: ${targetSeg.shortName} · CR ${fmtSecWhole(targetSeg.crSec)} (${fmtNum(targetSeg.crSpeedKmh, 1)} km/h)`;
+    els.gateProximity.className = 'proximity-line';
+  }
 }
 
 function updateActiveSegmentBanner() {
@@ -651,29 +905,26 @@ function updateActiveSegmentBanner() {
     els.activeSegmentBanner.hidden = true;
     return;
   }
-  // Vybereme nejdelší z aktuálně probíhajících segmentů jako hlavní (např. celou Pařezovku před dílčím úsekem)
   const list = Array.from(state.activeEfforts.values()).sort((a, b) => b.seg.distanceM - a.seg.distanceM);
-  const main = list[0];
+  const main = list.find((x) => x.seg.id === state.targetSegId) || list[0];
   const lastPt = main.points[main.points.length - 1];
   const elapsedSec = Math.max(0.1, ((state.demoMode ? lastPt.t : Date.now()) - main.startTime) / 1000);
   const covered = Math.max(0, lastPt.distTotal - main.startDist);
   const pct = Math.min(100, (covered / main.seg.distanceM) * 100);
   const remain = Math.max(0, Math.round(main.seg.distanceM - covered));
   const avgKmh = (covered / elapsedSec) * 3.6;
-
-  // Odhadovaný rozdíl oproti CR tempu
-  const expectedCrTimeAtCovered = (Math.min(covered, main.seg.distanceM) / main.seg.distanceM) * main.seg.crSec;
-  const estDelta = elapsedSec - expectedCrTimeAtCovered;
+  const expectedCr = (Math.min(covered, main.seg.distanceM) / main.seg.distanceM) * main.seg.crSec;
+  const estDelta = elapsedSec - expectedCr;
 
   els.activeSegmentBanner.hidden = false;
   els.activeSegName.textContent = main.seg.name;
   els.activeSegSub.textContent =
-    list.length > 1 ? `Současně měřeno ${list.length} překrývajících se úseků` : `${main.seg.piste} · ${main.seg.distanceM} m`;
+    list.length > 1 ? `Současně měřeno ${list.length} úseků` : `${main.seg.piste} · ${main.seg.distanceM} m`;
   els.activeSegClock.textContent = fmtSec(elapsedSec, 1);
   els.activeSegBar.style.width = `${pct.toFixed(1)}%`;
   els.activeSegRemain.textContent = `${remain} m`;
   els.activeSegAvg.textContent = `${fmtNum(avgKmh, 1)} km/h`;
-  els.activeSegTarget.textContent = `${fmtSecWhole(main.seg.crSec)} (${fmtNum(main.seg.crSpeedKmh, 1)} km/h)`;
+  els.activeSegTarget.textContent = fmtSecWhole(main.seg.crSec);
   els.activeSegDelta.textContent = `${estDelta <= 0 ? '' : '+'}${fmtNum(estDelta, 1)} s`;
   els.activeSegDelta.className = `mono ${estDelta <= 0 ? 'is-fast' : 'is-close'}`;
 }
@@ -682,7 +933,7 @@ function renderSessionEfforts() {
   els.sessionEffortsCount.textContent = String(state.sessionEfforts.length);
   if (state.sessionEfforts.length === 0) {
     els.sessionEffortsList.innerHTML =
-      '<p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo jízdu nahoře.</p>';
+      '<p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo simulaci.</p>';
     return;
   }
   els.sessionEffortsList.innerHTML = state.sessionEfforts
@@ -714,7 +965,7 @@ function renderSessionEfforts() {
 }
 
 // ==========================================
-// DEMO SIMULÁTOR (pro okamžité testování doma)
+// DEMO SIMULÁTOR
 // ==========================================
 function stopDemoLoop() {
   if (state.demoTimer) {
@@ -729,7 +980,6 @@ function buildDemoPoints(scenario) {
 
   if (scenario === 'parezovka-cr' || scenario === 'parezovka-pr') {
     const fast = scenario === 'parezovka-cr';
-    // Vygenerujeme plynulou trasu přes všech 4 segmentů Pařezovky (začíná o 45 m výš u Blue upper part)
     const prePts = [
       [50.396382, 12.969111, 1235.5],
       [50.39656, 12.96925, 1234.4]
@@ -738,10 +988,8 @@ function buildDemoPoints(scenario) {
     let curT = baseTime;
 
     for (let i = 0; i < trace.length - 1; i++) {
-      const a = trace[i];
-      const b = trace[i + 1];
+      const a = trace[i], b = trace[i + 1];
       const d = haversineM(a[0], a[1], b[0], b[1]);
-      // Rychlost v úseku: u CR verze letmý start 52 km/h a max 95 km/h; u PR verze pomalejší s oblouky
       const progress = i / (trace.length - 1);
       let segKmh;
       if (fast) {
@@ -752,15 +1000,12 @@ function buildDemoPoints(scenario) {
       const steps = Math.max(2, Math.round(d / 16));
       for (let k = 0; k < steps; k++) {
         const u = k / steps;
-        // Přidáme realistické drobné carvingové obloučky do stran
         const sway = (fast ? 0.00003 : 0.00011) * Math.sin((i * steps + k) * 0.7);
         const lat = a[0] + (b[0] - a[0]) * u;
         const lng = a[1] + (b[1] - a[1]) * u + sway;
         const alt = a[2] + (b[2] - a[2]) * u;
-        const stepM = d / steps;
-        const dtMs = (stepM / (segKmh / 3.6)) * 1000;
         out.push({ t: Math.round(curT), lat, lng, alt, kmh: segKmh, acc: 4 });
-        curT += dtMs;
+        curT += ((d / steps) / (segKmh / 3.6)) * 1000;
       }
     }
     const last = trace[trace.length - 1];
@@ -768,14 +1013,12 @@ function buildDemoPoints(scenario) {
     return out;
   }
 
-  // Dámská nebo Turistická z jejich reálné trasy
   const segId = scenario === 'damska' ? 9118294 : 38477815;
   const seg = KLINOVEC_SEGMENTS.find((s) => s.id === segId);
   const targetKmh = scenario === 'damska' ? 71 : 63;
   let curT = baseTime;
   for (let i = 0; i < seg.path.length - 1; i++) {
-    const a = seg.path[i];
-    const b = seg.path[i + 1];
+    const a = seg.path[i], b = seg.path[i + 1];
     const d = haversineM(a[0], a[1], b[0], b[1]);
     const steps = Math.max(4, Math.round(d / 20));
     for (let k = 0; k < steps; k++) {
@@ -798,118 +1041,66 @@ function buildDemoPoints(scenario) {
 }
 
 function runDemoScenario(scenario) {
+  if (scenario.startsWith('parezovka')) state.targetSegId = 11453807;
+  else if (scenario === 'damska') state.targetSegId = 9118294;
+  else state.targetSegId = 38477815;
+  els.targetSegSelect.value = String(state.targetSegId);
+
   startRecording(true);
   const demoPts = buildDemoPoints(scenario);
-  els.gpsStatus.textContent = 'Demo režim (zrychlené přehrávání skutečných GPS bran)';
+  els.gpsStatus.textContent = 'Demo režim (zrychlené přehrávání bran)';
   let idx = 0;
   state.demoTimer = setInterval(() => {
     if (state.paused || !state.recording) return;
     if (idx >= demoPts.length) {
       stopDemoLoop();
       clearInterval(state.clockTimer);
-      els.recState.textContent = 'Demo jízda dokončena. Klikni na Ukončit a uložit pro export do Stravy.';
+      els.recState.textContent = 'Demo dokončeno. Klikni na Ukončit a uložit pro export do Stravy.';
       return;
     }
     ingestPoint(demoPts[idx]);
     idx++;
-  }, 140);
+  }, 130);
 }
 
 // ==========================================
-// EXPORT DO STRAVY (GPX 1.1 + volitelné API v3)
+// SKUTEČNÝ ZIMNÍ MAPOVÝ ENGINE (OSM + OpenSnowMap + OFFLINE TOPO)
 // ==========================================
-function buildGpxXml(run) {
-  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const trkpts = run.points
-    .map(
-      ([t, lat, lng, ele]) =>
-        `      <trkpt lat="${lat}" lon="${lng}"><ele>${ele}</ele><time>${new Date(t).toISOString()}</time></trkpt>`
-    )
-    .join('\n');
+const tileCache = new Map();
 
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<gpx creator="Klinovec Ski Tracker" version="1.1"
-  xmlns="http://www.topografix.com/GPX/1/1"
-  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-  xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
-  <metadata>
-    <name>${esc(run.title)}</name>
-    <time>${run.createdAt}</time>
-  </metadata>
-  <trk>
-    <name>${esc(run.title)}</name>
-    <type>AlpineSki</type>
-    <trkseg>
-${trkpts}
-    </trkseg>
-  </trk>
-</gpx>`;
+function latLngToTileXY(lat, lng, z) {
+  const n = 2 ** z;
+  const x = ((lng + 180) / 360) * n;
+  const rad = (lat * Math.PI) / 180;
+  const y = ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n;
+  return [x, y];
 }
 
-function downloadRunGpx(run) {
-  const xml = buildGpxXml(run);
-  const d = new Date(run.createdAt);
-  const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
-  const filename = `Klinovec_${stamp}.gpx`;
-
-  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.saveAndShareGpx === 'function') {
-    try {
-      window.AndroidSkiBridge.saveAndShareGpx(filename, xml);
-      return;
-    } catch (err) {
-      alert(`Chyba při ukládání GPX v Androidu: ${err.message}`);
-      return;
-    }
-  }
-
-  const blob = new Blob([xml], { type: 'application/gpx+xml' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function tileXYToLatLng(x, y, z) {
+  const n = 2 ** z;
+  const lng = (x / n) * 360 - 180;
+  const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n)));
+  return [(latRad * 180) / Math.PI, lng];
 }
 
-async function uploadRunToStravaApi(run, btnEl) {
-  const token = localStorage.getItem(STORAGE_TOKEN);
-  if (!token) {
-    alert('Nejprve vlož svůj Strava OAuth Access Token v sekci výše, nebo použij tlačítko Stáhnout GPX.');
-    return;
-  }
-  const orig = btnEl.textContent;
-  btnEl.textContent = 'Odesílám...';
-  btnEl.disabled = true;
-  try {
-    const xml = buildGpxXml(run);
-    const form = new FormData();
-    form.append('file', new Blob([xml], { type: 'application/gpx+xml' }), `${run.id}.gpx`);
-    form.append('data_type', 'gpx');
-    form.append('sport_type', 'AlpineSki');
-    form.append('name', run.title);
-    const res = await fetch('https://www.strava.com/api/v3/uploads', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || `HTTP ${res.status}`);
-    }
-    btnEl.textContent = 'Odesláno na Stravu';
-    alert(`Jízda byla odeslána ke zpracování na Stravu (Upload ID: ${data.id}).`);
-  } catch (err) {
-    btnEl.textContent = orig;
-    btnEl.disabled = false;
-    alert(`Přímé nahrání přes API selhalo (${err.message}). Použij tlačítko Stáhnout GPX a nahraj soubor na strava.com/upload/select.`);
-  }
+function getTileImage(url) {
+  let entry = tileCache.get(url);
+  if (entry) return entry;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  entry = { img, loaded: false, failed: false };
+  img.onload = () => {
+    entry.loaded = true;
+    redrawAllCanvases();
+  };
+  img.onerror = () => {
+    entry.failed = true;
+  };
+  img.src = url;
+  tileCache.set(url, entry);
+  return entry;
 }
 
-// ==========================================
-// VYKRESLOVÁNÍ MAP NA CANVAS
-// ==========================================
 function setupCanvas(canvas) {
   const rect = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -928,48 +1119,133 @@ function getColors() {
   const dark = document.body.classList.contains('dark');
   return {
     dark,
-    text: dark ? '#F2F4F8' : '#181A1F',
-    muted: dark ? '#9AA2B1' : '#5C616B',
+    bg: dark ? '#11141C' : '#EFF2F6',
+    contour: dark ? 'rgba(148,163,184,0.14)' : 'rgba(100,116,139,0.16)',
+    text: dark ? '#F2F4F8' : '#16181D',
+    muted: dark ? '#98A1B2' : '#585D68',
     grid: dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
     red: '#C92A2A',
     blue: dark ? '#60A5FA' : '#1D4ED8',
     green: dark ? '#4ADE80' : '#15803D',
-    orange: '#EA580C'
+    orange: '#EA580C',
+    lift: dark ? '#94A3B8' : '#475569'
   };
 }
 
-function makeProjector(allLatLng, w, h, pad = 26) {
-  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
-  for (const [lat, lng] of allLatLng) {
-    if (lat < minLat) minLat = lat;
-    if (lat > maxLat) maxLat = lat;
-    if (lng < minLng) minLng = lng;
-    if (lng > maxLng) maxLng = lng;
-  }
-  const avgLat = (minLat + maxLat) / 2;
-  const cosLat = Math.cos((avgLat * Math.PI) / 180);
-  const spanX = Math.max(0.001, (maxLng - minLng) * cosLat);
-  const spanY = Math.max(0.001, maxLat - minLat);
-  const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
-  const cx = (minLng + maxLng) / 2;
-  const cy = (minLat + maxLat) / 2;
-  return (lat, lng) => [
-    w / 2 + (lng - cx) * cosLat * scale,
-    h / 2 - (lat - cy) * scale
-  ];
-}
-
-function drawOverviewMap() {
-  if (!els.overviewMapCanvas.offsetParent) return;
-  const { ctx, w, h } = setupCanvas(els.overviewMapCanvas);
+function drawMapCanvas(canvas, isFull) {
+  if (!canvas || !canvas.offsetParent) return;
+  const { ctx, w, h } = setupCanvas(canvas);
   const C = getColors();
-  ctx.clearRect(0, 0, w, h);
 
-  const allPts = KLINOVEC_SEGMENTS.flatMap((s) => s.path.map((p) => [p[0], p[1]]));
-  const proj = makeProjector(allPts, w, h, 28);
+  // Zoom & střed mapy
+  let zoom = isFull ? state.mapZoom : 14.6;
+  let cLat = state.mapCenterLat;
+  let cLng = state.mapCenterLng;
+  if (!isFull) {
+    const last = state.points[state.points.length - 1];
+    if (last) {
+      cLat = last.lat;
+      cLng = last.lng;
+      zoom = 15.2;
+    } else {
+      const tSeg = KLINOVEC_SEGMENTS.find((s) => s.id === state.targetSegId) || KLINOVEC_SEGMENTS[0];
+      cLat = (tSeg.start[0] + tSeg.end[0]) / 2;
+      cLng = (tSeg.start[1] + tSeg.end[1]) / 2;
+      zoom = 14.4;
+    }
+  }
 
+  const tileZ = Math.max(12, Math.min(17, Math.round(zoom)));
+  const scaleFactor = 2 ** (zoom - tileZ);
+  const tilePx = 256 * scaleFactor;
+  const [cxTile, cyTile] = latLngToTileXY(cLat, cLng, tileZ);
+
+  const proj = (lat, lng) => {
+    const [tx, ty] = latLngToTileXY(lat, lng, tileZ);
+    return [w / 2 + (tx - cxTile) * tilePx, h / 2 + (ty - cyTile) * tilePx];
+  };
+
+  // 1. Offline topografické pozadí (viditelné vždy i bez internetu)
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Vrstevnice kolem vrcholu Klínovec (1 244 m)
+  const [peakX, peakY] = proj(50.3962, 12.9685);
+  ctx.save();
+  ctx.strokeStyle = C.contour;
+  ctx.lineWidth = 1;
+  for (let r = 1; r <= 9; r++) {
+    ctx.beginPath();
+    ctx.ellipse(peakX, peakY, r * 48 * scaleFactor, r * 36 * scaleFactor, -0.3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 2. Reálné zimní mapové dlaždice (OpenStreetMap + OpenSnowMap pistes)
+  if (state.mapUseTiles) {
+    const minTX = Math.floor(cxTile - w / (2 * tilePx)) - 1;
+    const maxTX = Math.ceil(cxTile + w / (2 * tilePx)) + 1;
+    const minTY = Math.floor(cyTile - h / (2 * tilePx)) - 1;
+    const maxTY = Math.ceil(cyTile + h / (2 * tilePx)) + 1;
+
+    ctx.save();
+    if (C.dark) ctx.filter = 'brightness(0.78) contrast(1.06)';
+    for (let tx = minTX; tx <= maxTX; tx++) {
+      for (let ty = minTY; ty <= maxTY; ty++) {
+        const dx = w / 2 + (tx - cxTile) * tilePx;
+        const dy = h / 2 + (ty - cyTile) * tilePx;
+        const base = getTileImage(`https://tile.openstreetmap.org/${tileZ}/${tx}/${ty}.png`);
+        if (base.loaded) {
+          ctx.drawImage(base.img, dx, dy, tilePx + 0.5, tilePx + 0.5);
+        }
+        const snow = getTileImage(`https://tiles.opensnowmap.org/pistes/${tileZ}/${tx}/${ty}.png`);
+        if (snow.loaded) {
+          ctx.drawImage(snow.img, dx, dy, tilePx + 0.5, tilePx + 0.5);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // 3. Lanovky Klínovce (čárkovaná linka s příčníky)
+  for (const lift of KLINOVEC_LIFTS) {
+    const [x1, y1] = proj(lift.start[0], lift.start[1]);
+    const [x2, y2] = proj(lift.end[0], lift.end[1]);
+    ctx.save();
+    ctx.strokeStyle = C.lift;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Stanice
+    [
+      [x1, y1],
+      [x2, y2]
+    ].forEach(([sx, sy]) => {
+      ctx.fillStyle = C.lift;
+      ctx.fillRect(sx - 3, sy - 3, 6, 6);
+    });
+    if (isFull && zoom >= 14.5) {
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillStyle = C.text;
+      ctx.strokeStyle = C.dark ? 'rgba(13,15,20,0.85)' : 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 3;
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      ctx.strokeText(lift.name, mx + 6, my);
+      ctx.fillText(lift.name, mx + 6, my);
+    }
+    ctx.restore();
+  }
+
+  // 4. Všech 9 sjezdových segmentů jako výrazné koridory sjezdovek
   for (const seg of KLINOVEC_SEGMENTS) {
-    const isHl = seg.id === state.highlightedSegId;
+    const isActive = state.activeEfforts.has(seg.id);
+    const isSelected = seg.id === (isFull ? state.highlightedSegId : state.targetSegId);
+
     ctx.save();
     ctx.beginPath();
     seg.path.forEach((p, i) => {
@@ -977,100 +1253,230 @@ function drawOverviewMap() {
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = seg.difficulty === 'red' ? C.red : C.blue;
-    ctx.globalAlpha = seg.status === 'closed' ? 0.35 : isHl ? 1 : 0.65;
-    ctx.lineWidth = isHl ? 4 : 2.2;
-    if (seg.status === 'closed') ctx.setLineDash([5, 4]);
+
+    // Bílý podklad pod čarou pro čitelnost přes mapové dlaždice
+    ctx.strokeStyle = C.dark ? 'rgba(13,15,20,0.75)' : 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = isActive || isSelected ? 7.5 : 4.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
+
+    ctx.strokeStyle = isActive ? '#10B981' : seg.difficulty === 'red' ? C.red : C.blue;
+    ctx.globalAlpha = seg.status === 'closed' && !isSelected ? 0.45 : isActive || isSelected ? 1 : 0.72;
+    ctx.lineWidth = isActive || isSelected ? 4.2 : 2.4;
+    if (seg.status === 'closed') ctx.setLineDash([6, 4]);
+    ctx.stroke();
     ctx.restore();
+
+    // Startovní a cílová brána vybraného / aktivního segmentu
+    if (isSelected || isActive) {
+      const [sx, sy] = proj(seg.start[0], seg.start[1]);
+      const [ex, ey] = proj(seg.end[0], seg.end[1]);
+      drawGateBadge(ctx, sx, sy, 'START', '#15803D', C);
+      drawGateBadge(ctx, ex, ey, 'CÍL', '#16181D', C);
+    }
   }
 
-  // Popisky 3 hlavních sjezdovek
-  ctx.font = '600 12px system-ui, sans-serif';
-  ctx.fillStyle = C.text;
-  const labels = [
-    { txt: 'Pařezovka (3)', pt: [50.402, 12.9756] },
-    { txt: 'Dámská (2)', pt: [50.399, 12.979] },
-    { txt: 'Turistická (10)', pt: [50.4025, 12.9685] }
-  ];
-  for (const lb of labels) {
-    const [x, y] = proj(lb.pt[0], lb.pt[1]);
-    ctx.fillText(lb.txt, Math.min(w - 95, Math.max(8, x - 20)), Math.max(16, y - 8));
-  }
-}
-
-function drawLiveMap() {
-  if (!els.liveMapCanvas.offsetParent) return;
-  const { ctx, w, h } = setupCanvas(els.liveMapCanvas);
-  const C = getColors();
-  ctx.clearRect(0, 0, w, h);
-
-  const allPts = KLINOVEC_SEGMENTS.flatMap((s) => s.path.map((p) => [p[0], p[1]]));
-  state.points.forEach((p) => allPts.push([p.lat, p.lng]));
-  const proj = makeProjector(allPts, w, h, 24);
-
-  // Podklad všech 9 úseků
-  for (const seg of KLINOVEC_SEGMENTS) {
-    const active = state.activeEfforts.has(seg.id);
+  // 5. Referenční CR stopa na Pařezovce (pokud je vybraná)
+  const activeSelId = isFull ? state.highlightedSegId : state.targetSegId;
+  if (activeSelId === 11453807 || activeSelId === 38477795) {
     ctx.save();
     ctx.beginPath();
-    seg.path.forEach((p, i) => {
-      const [x, y] = proj(p[0], p[1]);
+    PAREZOVKA_CR_TRACE.forEach((p, i) => {
+      const [x, y] = proj(p[4], p[5]);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = active ? C.blue : seg.difficulty === 'red' ? C.red : C.muted;
-    ctx.globalAlpha = active ? 0.9 : 0.28;
-    ctx.lineWidth = active ? 3.5 : 2;
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
     ctx.stroke();
-
-    // Startovní brána
-    const [sx, sy] = proj(seg.start[0], seg.start[1]);
-    ctx.beginPath();
-    ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = C.green;
-    ctx.globalAlpha = 0.7;
-    ctx.fill();
     ctx.restore();
   }
 
-  // Aktuální projetá stopa uživatele
+  // 6. Rychlostně obarvená živá stopa uživatele (heat-line)
   if (state.points.length > 1) {
     ctx.save();
-    ctx.beginPath();
-    state.points.forEach((p, i) => {
-      const [x, y] = proj(p.lat, p.lng);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = C.orange;
-    ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.stroke();
+    for (let i = 1; i < state.points.length; i++) {
+      const a = state.points[i - 1];
+      const b = state.points[i];
+      const [x1, y1] = proj(a.lat, a.lng);
+      const [x2, y2] = proj(b.lat, b.lng);
+      ctx.strokeStyle = speedToColor(b.kmh);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
 
+    // Aktuální pozice lyžaře se směrovou šipkou
     const cur = state.points[state.points.length - 1];
     const [cx, cy] = proj(cur.lat, cur.lng);
+    ctx.translate(cx, cy);
     ctx.beginPath();
-    ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-    ctx.fillStyle = C.orange;
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(201,42,42,0.22)';
+    ctx.fill();
+
+    ctx.rotate(cur.heading);
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(6, 7);
+    ctx.lineTo(0, 4);
+    ctx.lineTo(-6, 7);
+    ctx.closePath();
+    ctx.fillStyle = '#C92A2A';
     ctx.fill();
     ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // 7. Orientační popisky (vrchol Klínovec 1 244 m)
+  if (isFull) {
+    ctx.save();
+    ctx.font = '700 11px system-ui, sans-serif';
+    for (const lm of KLINOVEC_LANDMARKS) {
+      const [x, y] = proj(lm.lat, lm.lng);
+      if (x > 10 && x < w - 80 && y > 16 && y < h - 24) {
+        ctx.strokeStyle = C.dark ? 'rgba(13,15,20,0.9)' : 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = 3;
+        ctx.fillStyle = C.text;
+        ctx.strokeText(lm.name, x + 6, y + 4);
+        ctx.fillText(lm.name, x + 6, y + 4);
+      }
+    }
     ctx.restore();
   }
 }
 
+function drawGateBadge(ctx, x, y, label, color, C) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.font = '700 10px system-ui, sans-serif';
+  const tw = ctx.measureText(label).width;
+  const bx = x + 8;
+  const by = y - 9;
+  ctx.fillStyle = color;
+  ctx.fillRect(bx, by, tw + 8, 16);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(label, bx + 4, by + 11.5);
+  ctx.restore();
+}
+
+function redrawAllCanvases() {
+  drawMapCanvas(els.miniMapCanvas, false);
+  drawMapCanvas(els.fullMapCanvas, true);
+  if (state.lastShownEffort) drawResultCanvas(state.lastShownEffort);
+}
+
+// Dotykové a myší ovládání velké mapy (pan & wheel zoom)
+function initMapInteractions() {
+  let dragging = false;
+  let lastX = 0, lastY = 0;
+
+  const onDown = (e) => {
+    dragging = true;
+    state.mapFollow = false;
+    els.mapFollowBtn.classList.remove('is-toggled');
+    lastX = e.clientX;
+    lastY = e.clientY;
+    els.fullMapCanvas.setPointerCapture(e.pointerId);
+  };
+
+  const onMove = (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    const tileZ = Math.max(12, Math.min(17, Math.round(state.mapZoom)));
+    const tilePx = 256 * 2 ** (state.mapZoom - tileZ);
+    const [cx, cy] = latLngToTileXY(state.mapCenterLat, state.mapCenterLng, tileZ);
+    const [nLat, nLng] = tileXYToLatLng(cx - dx / tilePx, cy - dy / tilePx, tileZ);
+    state.mapCenterLat = nLat;
+    state.mapCenterLng = nLng;
+    drawMapCanvas(els.fullMapCanvas, true);
+  };
+
+  const onUp = () => { dragging = false; };
+
+  els.fullMapCanvas.addEventListener('pointerdown', onDown);
+  els.fullMapCanvas.addEventListener('pointermove', onMove);
+  els.fullMapCanvas.addEventListener('pointerup', onUp);
+  els.fullMapCanvas.addEventListener('pointercancel', onUp);
+
+  els.fullMapCanvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      state.mapZoom = Math.max(13, Math.min(17, state.mapZoom + (e.deltaY < 0 ? 0.35 : -0.35)));
+      drawMapCanvas(els.fullMapCanvas, true);
+    },
+    { passive: false }
+  );
+
+  els.mapZoomInBtn.addEventListener('click', () => {
+    state.mapZoom = Math.min(17, state.mapZoom + 0.6);
+    drawMapCanvas(els.fullMapCanvas, true);
+  });
+
+  els.mapZoomOutBtn.addEventListener('click', () => {
+    state.mapZoom = Math.max(13, state.mapZoom - 0.6);
+    drawMapCanvas(els.fullMapCanvas, true);
+  });
+
+  els.mapFitBtn.addEventListener('click', () => {
+    state.mapFollow = false;
+    els.mapFollowBtn.classList.remove('is-toggled');
+    state.mapCenterLat = 50.4012;
+    state.mapCenterLng = 12.9742;
+    state.mapZoom = 14.3;
+    drawMapCanvas(els.fullMapCanvas, true);
+  });
+
+  els.mapFollowBtn.addEventListener('click', () => {
+    state.mapFollow = !state.mapFollow;
+    els.mapFollowBtn.classList.toggle('is-toggled', state.mapFollow);
+    const last = state.points[state.points.length - 1];
+    if (state.mapFollow && last) {
+      state.mapCenterLat = last.lat;
+      state.mapCenterLng = last.lng;
+      state.mapZoom = 15.5;
+    }
+    drawMapCanvas(els.fullMapCanvas, true);
+  });
+
+  els.mapTileToggle.addEventListener('click', () => {
+    state.mapUseTiles = !state.mapUseTiles;
+    els.mapTileToggle.textContent = state.mapUseTiles ? 'Podklad: Zimní' : 'Podklad: Offline';
+    els.mapModeDesc.textContent = state.mapUseTiles
+      ? 'Reálné podklady OSM + vrstva sjezdovek (s offline zálohou)'
+      : 'Čistý offline režim bez dat (vrstevnice, lanovky a brány)';
+    redrawAllCanvases();
+  });
+}
+
+// ==========================================
+// GRAF & MAPA NA OKAMŽITÉ VÝSLEDKOVÉ KARTĚ
+// ==========================================
 function drawResultCanvas(effort) {
   if (!els.resultCanvas.offsetParent || !effort.points || effort.points.length < 2) return;
   const { ctx, w, h } = setupCanvas(els.resultCanvas);
   const C = getColors();
   ctx.clearRect(0, 0, w, h);
 
-  // Vlevo (42 %): stopa úseku, vpravo (58 %): profil rychlosti km/h
   const splitX = Math.round(w * 0.42);
   ctx.strokeStyle = C.grid;
   ctx.beginPath();
@@ -1078,11 +1484,26 @@ function drawResultCanvas(effort) {
   ctx.lineTo(splitX, h - 10);
   ctx.stroke();
 
-  // Mini mapa stopy
+  // Vlevo: detail barevné stopy s oblouky vs. CR
   const ptsLatLng = effort.points.map((p) => [p[0], p[1]]);
   const isParez = effort.segId === 11453807 || effort.segId === 38477795;
   if (isParez) PAREZOVKA_CR_TRACE.forEach((p) => ptsLatLng.push([p[4], p[5]]));
-  const proj = makeProjector(ptsLatLng, splitX, h, 20);
+
+  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+  for (const [lat, lng] of ptsLatLng) {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  }
+  const cosLat = Math.cos((((minLat + maxLat) / 2) * Math.PI) / 180);
+  const spanX = Math.max(0.0005, (maxLng - minLng) * cosLat);
+  const spanY = Math.max(0.0005, maxLat - minLat);
+  const pad = 18;
+  const scale = Math.min((splitX - pad * 2) / spanX, (h - pad * 2) / spanY);
+  const cx = (minLng + maxLng) / 2;
+  const cy = (minLat + maxLat) / 2;
+  const proj = (lat, lng) => [splitX / 2 + (lng - cx) * cosLat * scale, h / 2 - (lat - cy) * scale];
 
   if (isParez) {
     ctx.save();
@@ -1093,7 +1514,7 @@ function drawResultCanvas(effort) {
       else ctx.lineTo(x, y);
     });
     ctx.strokeStyle = C.orange;
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.7;
     ctx.lineWidth = 2;
     ctx.setLineDash([4, 3]);
     ctx.stroke();
@@ -1101,24 +1522,26 @@ function drawResultCanvas(effort) {
   }
 
   ctx.save();
-  ctx.beginPath();
-  effort.points.forEach((p, i) => {
-    const [x, y] = proj(p[0], p[1]);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = C.blue;
-  ctx.lineWidth = 2.6;
+  ctx.lineWidth = 3;
   ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.stroke();
+  for (let i = 1; i < effort.points.length; i++) {
+    const a = effort.points[i - 1];
+    const b = effort.points[i];
+    const [x1, y1] = proj(a[0], a[1]);
+    const [x2, y2] = proj(b[0], b[1]);
+    ctx.strokeStyle = speedToColor(b[2]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
   ctx.restore();
 
-  // Graf rychlosti vpravo
-  const padL = splitX + 34;
-  const padR = 14;
-  const padT = 18;
-  const padB = 24;
+  // Vpravo: rychlostní profil
+  const padL = splitX + 32;
+  const padR = 12;
+  const padT = 16;
+  const padB = 22;
   const gw = w - padL - padR;
   const gh = h - padT - padB;
   const maxSpd = Math.max(100, effort.maxKmh + 8);
@@ -1177,8 +1600,133 @@ function drawResultCanvas(effort) {
 }
 
 // ==========================================
-// RENDER SEZNAMU ÚSEKŮ A HISTORIE
+// EXPORT DO STRAVY (GPX 1.1 + volitelné API v3)
 // ==========================================
+function buildGpxXml(run) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const trkpts = run.points
+    .map(
+      ([t, lat, lng, ele]) =>
+        `      <trkpt lat="${lat}" lon="${lng}"><ele>${ele}</ele><time>${new Date(t).toISOString()}</time></trkpt>`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx creator="Klinovec Ski Tracker" version="1.1"
+  xmlns="http://www.topografix.com/GPX/1/1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
+  <metadata>
+    <name>${esc(run.title)}</name>
+    <time>${run.createdAt}</time>
+  </metadata>
+  <trk>
+    <name>${esc(run.title)}</name>
+    <type>AlpineSki</type>
+    <trkseg>
+${trkpts}
+    </trkseg>
+  </trk>
+</gpx>`;
+}
+
+function downloadRunGpx(run) {
+  const xml = buildGpxXml(run);
+  const d = new Date(run.createdAt);
+  const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
+  const filename = `Klinovec_${stamp}.gpx`;
+
+  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.saveAndShareGpx === 'function') {
+    try {
+      window.AndroidSkiBridge.saveAndShareGpx(filename, xml);
+      return;
+    } catch (err) {
+      alert(`Chyba ukládání GPX: ${err.message}`);
+      return;
+    }
+  }
+
+  const blob = new Blob([xml], { type: 'application/gpx+xml' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function uploadRunToStravaApi(run, btnEl) {
+  const token = localStorage.getItem(STORAGE_TOKEN);
+  if (!token) {
+    alert('Nejprve vlož svůj Strava OAuth Access Token v sekci výše, nebo použij tlačítko Stáhnout GPX.');
+    return;
+  }
+  const orig = btnEl.textContent;
+  btnEl.textContent = 'Odesílám...';
+  btnEl.disabled = true;
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([buildGpxXml(run)], { type: 'application/gpx+xml' }), `${run.id}.gpx`);
+    form.append('data_type', 'gpx');
+    form.append('sport_type', 'AlpineSki');
+    form.append('name', run.title);
+    const res = await fetch('https://www.strava.com/api/v3/uploads', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+    btnEl.textContent = 'Odesláno na Stravu';
+    alert(`Jízda byla odeslána ke zpracování na Stravu (Upload ID: ${data.id}).`);
+  } catch (err) {
+    btnEl.textContent = orig;
+    btnEl.disabled = false;
+    alert(`Nahrání přes API selhalo (${err.message}). Použij tlačítko Stáhnout GPX.`);
+  }
+}
+
+// ==========================================
+// SEZNAMY & RENDERING
+// ==========================================
+function initTargetPicker() {
+  els.targetSegSelect.innerHTML = KLINOVEC_SEGMENTS.map(
+    (s) => `<option value="${s.id}">${s.shortName} (CR ${fmtSecWhole(s.crSec)})</option>`
+  ).join('');
+  els.targetSegSelect.value = String(state.targetSegId);
+  els.targetSegSelect.addEventListener('change', () => {
+    state.targetSegId = Number(els.targetSegSelect.value);
+    state.highlightedSegId = state.targetSegId;
+    updateRideStatsUI();
+    renderMapSegmentStrip();
+    redrawAllCanvases();
+  });
+}
+
+function renderMapSegmentStrip() {
+  els.mapSegmentStrip.innerHTML = KLINOVEC_SEGMENTS.map(
+    (s) =>
+      `<button type="button" class="map-seg-btn ${s.id === state.highlightedSegId ? 'is-active' : ''}" data-mid="${s.id}">${s.shortName} · ${fmtSecWhole(s.crSec)}</button>`
+  ).join('');
+
+  els.mapSegmentStrip.querySelectorAll('.map-seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const seg = KLINOVEC_SEGMENTS.find((s) => s.id === Number(btn.dataset.mid));
+      if (!seg) return;
+      state.highlightedSegId = seg.id;
+      state.mapFollow = false;
+      els.mapFollowBtn.classList.remove('is-toggled');
+      state.mapCenterLat = (seg.start[0] + seg.end[0]) / 2;
+      state.mapCenterLng = (seg.start[1] + seg.end[1]) / 2;
+      state.mapZoom = seg.distanceM < 600 ? 15.8 : 14.9;
+      renderMapSegmentStrip();
+      drawMapCanvas(els.fullMapCanvas, true);
+    });
+  });
+}
+
 function renderSegmentsList() {
   const filtered = KLINOVEC_SEGMENTS.filter((s) => {
     if (state.segmentFilter === 'open') return s.status === 'open';
@@ -1191,7 +1739,7 @@ function renderSegmentsList() {
       const myPr = state.prs[s.id] ?? null;
       const gap = myPr !== null ? +(myPr - s.crSec).toFixed(1) : null;
       return `
-      <article class="seg-row ${s.status === 'closed' ? 'is-closed' : ''}" data-seg-id="${s.id}">
+      <article class="seg-row ${s.status === 'closed' ? 'is-closed' : ''}">
         <div class="seg-row-top">
           <div class="seg-name-wrap">
             <span class="piste-tag ${s.difficulty === 'red' ? 'piste-red' : 'piste-blue'}">${s.piste}</span>
@@ -1212,7 +1760,7 @@ function renderSegmentsList() {
           </div>
           <div class="seg-stat">
             <span>Tvůj osobní rekord</span>
-            <strong class="mono">${myPr !== null ? fmtSec(myPr, 1) : 'Zatím bez čisté jízdy'}</strong>
+            <strong class="mono">${myPr !== null ? fmtSec(myPr, 1) : 'Bez čisté jízdy'}</strong>
           </div>
           <div class="seg-stat">
             <span>Ztráta na CR</span>
@@ -1223,33 +1771,47 @@ function renderSegmentsList() {
         <p class="seg-tip">${s.tip}</p>
 
         <div class="seg-actions">
-          <a href="https://www.strava.com/segments/${s.id}" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-small link-btn">
-            Otevřít na Stravě
-          </a>
-          <button type="button" class="btn-ghost btn-small highlight-seg-btn" data-id="${s.id}">
-            Zvýraznit na mapě
-          </button>
+          <button type="button" class="btn-secondary btn-small set-target-btn" data-id="${s.id}">Nastavit jako cíl</button>
+          <button type="button" class="btn-secondary btn-small show-on-map-btn" data-id="${s.id}">Ukázat na mapě</button>
+          <a href="https://www.strava.com/segments/${s.id}" target="_blank" rel="noopener noreferrer" class="btn-ghost btn-small link-btn">Strava</a>
         </div>
       </article>`;
     })
     .join('');
 
-  els.segmentsList.querySelectorAll('.highlight-seg-btn').forEach((btn) => {
+  els.segmentsList.querySelectorAll('.set-target-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.highlightedSegId = Number(btn.dataset.id);
-      drawOverviewMap();
-      els.overviewMapCanvas.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      state.targetSegId = Number(btn.dataset.id);
+      state.highlightedSegId = state.targetSegId;
+      els.targetSegSelect.value = String(state.targetSegId);
+      updateRideStatsUI();
+      switchTab('ride');
+    });
+  });
+
+  els.segmentsList.querySelectorAll('.show-on-map-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const seg = KLINOVEC_SEGMENTS.find((s) => s.id === Number(btn.dataset.id));
+      if (!seg) return;
+      state.highlightedSegId = seg.id;
+      state.mapFollow = false;
+      els.mapFollowBtn.classList.remove('is-toggled');
+      state.mapCenterLat = (seg.start[0] + seg.end[0]) / 2;
+      state.mapCenterLng = (seg.start[1] + seg.end[1]) / 2;
+      state.mapZoom = seg.distanceM < 600 ? 15.8 : 15.0;
+      renderMapSegmentStrip();
+      switchTab('map');
     });
   });
 }
 
 function renderHistory() {
   const token = localStorage.getItem(STORAGE_TOKEN);
-  els.tokenStatus.textContent = token ? 'Token je uložen lokálně v prohlížeči.' : 'Token není nastaven (použij stažení GPX).';
+  els.tokenStatus.textContent = token ? 'Token je uložen lokálně.' : 'Token není nastaven (použij stažení GPX).';
 
   if (state.history.length === 0) {
     els.historyList.innerHTML =
-      '<p class="empty-note">Zatím tu není žádná uložená jízda. Spusť záznam nebo Demo jízdu a pak klikni na Ukončit a uložit.</p>';
+      '<p class="empty-note">Zatím tu není žádná uložená jízda. Spusť GPS záznam nebo Demo a klikni na Ukončit a uložit.</p>';
     return;
   }
 
@@ -1277,12 +1839,12 @@ function renderHistory() {
         <div class="history-metrics">
           <div><span class="muted">Doba</span><div class="mono"><strong>${fmtClockHms(run.durationSec * 1000)}</strong></div></div>
           <div><span class="muted">Vzdálenost</span><div class="mono"><strong>${fmtNum(run.distanceM / 1000, 2)} km</strong></div></div>
-          <div><span class="muted">Klesání</span><div class="mono"><strong>${run.dropM} m</strong></div></div>
+          <div><span class="muted">Sjezdy / Klesání</span><div class="mono"><strong>${run.runCount || 1}x · ${run.dropM} m</strong></div></div>
           <div><span class="muted">Max rychlost</span><div class="mono"><strong>${fmtNum(run.maxSpeedKmh, 1)} km/h</strong></div></div>
         </div>
         <div class="muted">${effortsBadges}</div>
         <div class="history-actions">
-          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Stáhnout GPX pro Stravu</button>
+          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Stáhnout / Sdílet GPX</button>
           <button type="button" class="btn-secondary btn-small api-upload-btn" data-id="${run.id}">Odeslat přes Strava API</button>
           <button type="button" class="btn-ghost btn-small del-run-btn" data-id="${run.id}">Smazat</button>
         </div>
@@ -1350,10 +1912,10 @@ els.clearHistoryBtn.addEventListener('click', () => {
   }
 });
 
-// Callbacky pro nativní Android GPS (přímý přístup k GPS čipu v APK)
+// Callbacky nativní Android GPS (APK)
 window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp) => {
   if (state.paused || !state.recording || state.demoMode) return;
-  els.gpsStatus.textContent = `Android GPS: přesnost ±${Math.round(accuracy)} m`;
+  els.gpsStatus.textContent = `Android GPS ±${Math.round(accuracy)} m`;
   if (accuracy > 45 && state.points.length > 0) return;
   ingestPoint({
     t: timestamp || Date.now(),
@@ -1369,19 +1931,19 @@ window.onNativeGpsStatus = (msg) => {
   els.gpsStatus.textContent = msg;
 };
 
-// Registrace offline Service Workeru (PWA - jen mimo Android WebView)
 if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.AndroidSkiBridge) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
-// Start
+// Inicializace
 initTheme();
 updateVoiceBtnUI();
+initTargetPicker();
+initMapInteractions();
+checkDraftRecovery();
+renderMapSegmentStrip();
 renderSegmentsList();
 renderHistory();
-window.addEventListener('resize', () => {
-  drawLiveMap();
-  drawOverviewMap();
-  if (state.lastShownEffort) drawResultCanvas(state.lastShownEffort);
-});
-requestAnimationFrame(drawLiveMap);
+updateRideStatsUI();
+window.addEventListener('resize', redrawAllCanvases);
+requestAnimationFrame(redrawAllCanvases);
