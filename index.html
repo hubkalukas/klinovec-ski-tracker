@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#181A1F" />
+  <meta name="theme-color" content="#16181D" />
   <title>Klínovec Ski Tracker</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -16,11 +16,11 @@
         <img src="./icon.svg" alt="" width="28" height="28" class="brand-icon" />
         <div>
           <h1>Klínovec Ski Tracker</h1>
-          <p class="subtitle">GPS měření všech 9 sjezdových úseků a export do Stravy</p>
+          <p id="headerStatus" class="subtitle">GPS připraveno · 9 sjezdových úseků</p>
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="voiceBtn" type="button" class="btn-ghost" aria-pressed="true" title="Zapnout nebo vypnout hlasové hlášení výsledků">
+        <button id="voiceBtn" type="button" class="btn-ghost" aria-pressed="true" title="Zapnout nebo vypnout hlasové hlášení">
           Zvuk: zap
         </button>
         <button id="themeBtn" type="button" class="btn-ghost" title="Přepnout světlý a tmavý režim">
@@ -29,45 +29,32 @@
       </div>
     </div>
 
-    <nav class="tabs" aria-label="Hlavní navigace">
+    <nav class="tabs desktop-tabs" aria-label="Hlavní navigace">
       <button type="button" class="tab is-active" data-tab="ride">Jízda</button>
+      <button type="button" class="tab" data-tab="map">Mapa</button>
       <button type="button" class="tab" data-tab="segments">Úseky (9)</button>
       <button type="button" class="tab" data-tab="history">Jízdy a Strava</button>
     </nav>
   </header>
 
   <main class="container">
-    <!-- ZÁLOŽKA 1: ŽIVÁ JÍZDA -->
-    <section id="tab-ride" class="view is-active">
-      <!-- Hlavní ovládání záznamu -->
-      <div class="panel panel-controls">
-        <div class="status-row">
-          <div class="status-text">
-            <span id="recState" class="state-label">Připraveno k záznamu</span>
-            <span id="gpsStatus" class="gps-label">GPS: čeká na spuštění</span>
-          </div>
-          <span id="recTimer" class="mono timer">00:00:00</span>
+    <!-- Banner obnovení neuložené jízdy po pádu/restartu -->
+    <div id="recoveryBanner" class="panel panel-recovery" hidden>
+      <div class="recovery-row">
+        <div>
+          <strong>Nalezena nedokončená jízda ze zálohy</strong>
+          <p id="recoveryMeta" class="muted"></p>
         </div>
-
-        <div class="primary-actions">
-          <button id="startBtn" type="button" class="btn-primary">Spustit GPS záznam</button>
-          <button id="pauseBtn" type="button" class="btn-secondary" hidden>Pauza</button>
-          <button id="stopBtn" type="button" class="btn-danger" hidden>Ukončit a uložit</button>
-        </div>
-
-        <div class="demo-row">
-          <label for="demoSelect" class="demo-label">Vyzkoušet doma (simulace):</label>
-          <select id="demoSelect" class="select-input">
-            <option value="parezovka-cr">Pařezovka: útok na rekord (~58 s)</option>
-            <option value="parezovka-pr">Pařezovka: běžná jízda (~1:16)</option>
-            <option value="damska">Dámská: rychlý sjezd (~1:10)</option>
-            <option value="turisticka">Turistická 10: útok na 3 CR (~1:28)</option>
-          </select>
-          <button id="demoBtn" type="button" class="btn-secondary">Spustit demo</button>
+        <div class="recovery-actions">
+          <button id="restoreRunBtn" type="button" class="btn-secondary btn-small">Uložit do historie</button>
+          <button id="discardRunBtn" type="button" class="btn-ghost btn-small">Zahodit</button>
         </div>
       </div>
+    </div>
 
-      <!-- Živá karta probíhajícího segmentu (zobrazí se při průjezdu startovní bránou) -->
+    <!-- ZÁLOŽKA 1: KOKPIT JÍZDY -->
+    <section id="tab-ride" class="view is-active">
+      <!-- Živá karta právě probíhajícího segmentu -->
       <div id="activeSegmentBanner" class="panel panel-active-seg" hidden>
         <div class="active-seg-head">
           <div>
@@ -80,41 +67,14 @@
           <div id="activeSegBar" class="progress-fill" style="width: 0%"></div>
         </div>
         <div class="active-seg-metrics">
-          <div><span>Zbývá do cíle</span><strong id="activeSegRemain" class="mono">1 290 m</strong></div>
-          <div><span>Průměr v úseku</span><strong id="activeSegAvg" class="mono">0,0 km/h</strong></div>
-          <div><span>Cíl pro CR</span><strong id="activeSegTarget" class="mono">1:00 (77,8 km/h)</strong></div>
-          <div><span>Odhadem vs. CR</span><strong id="activeSegDelta" class="mono">0,0 s</strong></div>
+          <div><span>Do cíle</span><strong id="activeSegRemain" class="mono">1 290 m</strong></div>
+          <div><span>Průměr</span><strong id="activeSegAvg" class="mono">0,0 km/h</strong></div>
+          <div><span>Cíl CR</span><strong id="activeSegTarget" class="mono">1:00</strong></div>
+          <div><span>Vs. CR</span><strong id="activeSegDelta" class="mono">0,0 s</strong></div>
         </div>
       </div>
 
-      <!-- Hlavní tachometr + denní souhrn -->
-      <div class="panel panel-speed">
-        <div class="speed-hero">
-          <div id="liveSpeed" class="mono speed-value">0,0</div>
-          <div class="speed-unit">km/h</div>
-        </div>
-
-        <div class="metrics-grid">
-          <div class="metric-cell">
-            <span>Max. rychlost</span>
-            <strong id="maxSpeed" class="mono">0,0 km/h</strong>
-          </div>
-          <div class="metric-cell">
-            <span>Vzdálenost</span>
-            <strong id="totalDist" class="mono">0,00 km</strong>
-          </div>
-          <div class="metric-cell">
-            <span>Nadmořská výška</span>
-            <strong id="liveAlt" class="mono">1 233 m</strong>
-          </div>
-          <div class="metric-cell">
-            <span>Klesání</span>
-            <strong id="totalDrop" class="mono">0 m</strong>
-          </div>
-        </div>
-      </div>
-
-      <!-- Okamžitá karta posledního dojetého úseku -->
+      <!-- Okamžitá výsledková karta hned po dojezdu úseku -->
       <div id="instantResultCard" class="panel panel-result" hidden>
         <div class="result-header">
           <div>
@@ -123,6 +83,8 @@
           </div>
           <button id="closeResultBtn" type="button" class="btn-ghost">Skrýt</button>
         </div>
+
+        <div id="resSiblingsBar" class="siblings-bar" hidden></div>
 
         <div class="result-grid">
           <div class="result-box">
@@ -138,8 +100,8 @@
             <strong id="resSpeeds" class="mono">79,5 / 95,2 km/h</strong>
           </div>
           <div class="result-box">
-            <span>Tvůj rekord (PR)</span>
-            <strong id="resPrDiff" class="mono">Nový PR (-25,6 s)</strong>
+            <span>Osobní rekord</span>
+            <strong id="resPrDiff" class="mono">Nový PR</strong>
           </div>
         </div>
 
@@ -153,48 +115,155 @@
         </div>
       </div>
 
-      <!-- Živá mapa aktuální jízdy a bran -->
+      <!-- Hlavní lyžařský kokpit: obloukový tachometr + ovládání -->
+      <div class="panel panel-cockpit">
+        <div class="cockpit-top">
+          <div class="target-picker">
+            <label for="targetSegSelect">Cílový úsek:</label>
+            <select id="targetSegSelect" class="select-compact"></select>
+          </div>
+          <span id="recTimer" class="mono timer">00:00:00</span>
+        </div>
+
+        <div class="gauge-wrap">
+          <svg viewBox="0 0 260 148" class="speed-gauge" aria-hidden="true">
+            <path class="gauge-bg" d="M 28 128 A 102 102 0 0 1 232 128" fill="none" stroke-width="14" stroke-linecap="round" />
+            <path id="gaugeCrArc" class="gauge-cr-zone" d="M 28 128 A 102 102 0 0 1 232 128" fill="none" stroke-width="14" stroke-linecap="round" />
+            <path id="gaugeFill" class="gauge-fill" d="M 28 128 A 102 102 0 0 1 232 128" fill="none" stroke-width="14" stroke-linecap="round" />
+            <line id="gaugeCrTick" x1="130" y1="16" x2="130" y2="34" stroke-width="3" stroke-linecap="round" />
+          </svg>
+          <div class="gauge-readout">
+            <div id="liveSpeed" class="mono speed-value">0,0</div>
+            <div class="speed-meta">
+              <span>km/h</span>
+              <span id="motionBadge" class="motion-label">Klid</span>
+            </div>
+            <div id="gateProximity" class="proximity-line">Vyber start na sjezdovce nebo spusť demo</div>
+          </div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-cell">
+            <span>Max. rychlost</span>
+            <strong id="maxSpeed" class="mono">0,0 km/h</strong>
+          </div>
+          <div class="metric-cell">
+            <span>Sjezdy / Klesání</span>
+            <strong id="runsDrop" class="mono">0x · 0 m</strong>
+          </div>
+          <div class="metric-cell">
+            <span>Vzdálenost</span>
+            <strong id="totalDist" class="mono">0,00 km</strong>
+          </div>
+          <div class="metric-cell">
+            <span>Výška / GPS</span>
+            <strong id="liveAlt" class="mono">1 233 m</strong>
+          </div>
+        </div>
+
+        <div class="primary-actions">
+          <button id="startBtn" type="button" class="btn-primary">Spustit GPS záznam</button>
+          <button id="pauseBtn" type="button" class="btn-secondary" hidden>Pauza</button>
+          <button id="stopBtn" type="button" class="btn-danger" hidden>Ukončit a uložit</button>
+        </div>
+
+        <div class="status-foot">
+          <span id="recState" class="muted">Připraveno k záznamu</span>
+          <span id="gpsStatus" class="mono muted">GPS: neaktivní</span>
+        </div>
+
+        <details class="demo-details">
+          <summary>Vyzkoušet aplikaci doma (Demo simulace)</summary>
+          <div class="demo-row">
+            <select id="demoSelect" class="select-input">
+              <option value="parezovka-cr">Pařezovka: útok na CR (~58 s)</option>
+              <option value="parezovka-pr">Pařezovka: běžná jízda (~1:16)</option>
+              <option value="damska">Dámská: rychlý sjezd (~1:10)</option>
+              <option value="turisticka">Turistická 10: útok na 3 CR (~1:28)</option>
+            </select>
+            <button id="demoBtn" type="button" class="btn-secondary">Spustit demo</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- Kompaktní živá mapa s tlačítkem na celou obrazovku -->
       <div class="panel panel-map">
         <div class="panel-head">
-          <h2>Mapa jízdy a startovní brány</h2>
-          <span id="pointsCount" class="mono muted">0 GPS bodů</span>
+          <h2>Živá mapa sjezdovky</h2>
+          <div class="map-mini-tools">
+            <button id="openFullMapBtn" type="button" class="btn-ghost btn-small">Zvětšit mapu</button>
+            <span id="pointsCount" class="mono muted">0 bodů</span>
+          </div>
         </div>
         <div class="map-box">
-          <canvas id="liveMapCanvas"></canvas>
+          <canvas id="miniMapCanvas"></canvas>
+          <div class="map-legend">
+            <span><i class="swatch sw-slow"></i>&lt;50</span>
+            <span><i class="swatch sw-mid"></i>50–78</span>
+            <span><i class="swatch sw-fast"></i>78+ km/h</span>
+          </div>
         </div>
       </div>
 
-      <!-- Seznam dojetých úseků v aktuální relaci -->
+      <!-- Seznam dojetých úseků v aktuální jízdě -->
       <div class="panel">
         <div class="panel-head">
           <h2>Dokončené úseky v této jízdě</h2>
           <span id="sessionEffortsCount" class="mono muted">0</span>
         </div>
         <div id="sessionEffortsList" class="efforts-list">
-          <p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo jízdu nahoře.</p>
+          <p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo simulaci.</p>
         </div>
       </div>
     </section>
 
-    <!-- ZÁLOŽKA 2: VŠECH 9 ÚSEKŮ KLÍNOVCE -->
+    <!-- ZÁLOŽKA 2: VELKÁ INTERAKTIVNÍ ZIMNÍ MAPA -->
+    <section id="tab-map" class="view">
+      <div class="panel panel-fullmap">
+        <div class="panel-head">
+          <div>
+            <h2>Zimní mapa Klínovce</h2>
+            <p id="mapModeDesc" class="muted">Reálné podklady OSM + vrstva sjezdovek (s offline zálohou)</p>
+          </div>
+          <div class="map-controls">
+            <button id="mapTileToggle" type="button" class="btn-secondary btn-small">Podklad: Zimní</button>
+            <button id="mapFollowBtn" type="button" class="btn-secondary btn-small is-toggled">Sledovat</button>
+            <button id="mapZoomInBtn" type="button" class="btn-secondary btn-small" aria-label="Přiblížit">+</button>
+            <button id="mapZoomOutBtn" type="button" class="btn-secondary btn-small" aria-label="Oddálit">−</button>
+            <button id="mapFitBtn" type="button" class="btn-ghost btn-small">Celý areál</button>
+          </div>
+        </div>
+
+        <div class="full-map-box">
+          <canvas id="fullMapCanvas"></canvas>
+          <div class="map-legend">
+            <span><i class="swatch sw-red"></i>Pařezovka</span>
+            <span><i class="swatch sw-blue"></i>Dámská / Turistická</span>
+            <span><i class="swatch sw-lift"></i>Lanovky</span>
+            <span><i class="swatch sw-fast"></i>Stopa 78+ km/h</span>
+          </div>
+        </div>
+
+        <div class="map-segment-strip" id="mapSegmentStrip"></div>
+      </div>
+    </section>
+
+    <!-- ZÁLOŽKA 3: VŠECH 9 ÚSEKŮ -->
     <section id="tab-segments" class="view">
       <div class="panel">
         <div class="panel-head">
-          <h2>Přehled všech 9 sjezdových úseků</h2>
+          <h2>Všech 9 sjezdových úseků Klínovce</h2>
           <div class="filter-group">
             <button type="button" class="filter-btn is-active" data-filter="all">Vše (9)</button>
             <button type="button" class="filter-btn" data-filter="open">Otevřené (6)</button>
             <button type="button" class="filter-btn" data-filter="closed">Turistická (3)</button>
           </div>
         </div>
-        <div class="overview-map-box">
-          <canvas id="overviewMapCanvas"></canvas>
-        </div>
         <div id="segmentsList" class="segments-table-wrap"></div>
       </div>
     </section>
 
-    <!-- ZÁLOŽKA 3: HISTORIE JÍZD A EXPORT DO STRAVY -->
+    <!-- ZÁLOŽKA 4: HISTORIE JÍZD A STRAVA -->
     <section id="tab-history" class="view">
       <div class="panel">
         <div class="panel-head">
@@ -204,15 +273,14 @@
           </a>
         </div>
         <p class="help-text">
-          Každou jízdu můžeš jedním kliknutím stáhnout jako standardní soubor <code>.gpx</code> s typem aktivity <code>AlpineSki</code> a přesnými časy.
-          Soubor pak nahraješ přímo na <strong>strava.com/upload/select</strong>. Aby se ti případný rekord zapsal do žebříčku, nastav po nahrání na Stravě viditelnost aktivity na <strong>Všichni</strong>.
+          Každá jízda se exportuje jako validní <code>.gpx</code> s typem <code>AlpineSki</code>. V Android aplikaci se soubor uloží do <strong>Stažené soubory</strong> a rovnou nabídne sdílení do Stravy. Aby se zapsal rekord do žebříčku, nech na Stravě viditelnost <strong>Všichni</strong> a vypnuté <em>Skrýt celou mapu</em>.
         </p>
 
         <details class="api-details">
           <summary>Volitelně: přímé odeslání přes Strava API v3 (vlastní Access Token)</summary>
           <div class="api-body">
             <p class="help-text">
-              Pokud máš vlastní Strava API aplikaci a platný OAuth Access Token s oprávněním <code>activity:write</code>, můžeš ho vložit níže. Token zůstává jen v tomto prohlížeči a odesílá se pouze na <code>https://www.strava.com/api/v3/uploads</code>.
+              Token s oprávněním <code>activity:write</code> zůstává uložen jen lokálně v zařízení a posílá se výhradně na <code>https://www.strava.com/api/v3/uploads</code>.
             </p>
             <div class="api-input-row">
               <input id="stravaTokenInput" type="password" placeholder="Vlož Strava OAuth Access Token" class="text-input" autocomplete="off" />
@@ -233,6 +301,14 @@
       </div>
     </section>
   </main>
+
+  <!-- Spodní navigační lišta pro mobil (snadné ovládání palcem) -->
+  <nav class="bottom-nav" aria-label="Mobilní navigace">
+    <button type="button" class="bnav-btn is-active" data-tab="ride">Jízda</button>
+    <button type="button" class="bnav-btn" data-tab="map">Mapa</button>
+    <button type="button" class="bnav-btn" data-tab="segments">Úseky</button>
+    <button type="button" class="bnav-btn" data-tab="history">Strava</button>
+  </nav>
 
   <script type="module" src="./app.js"></script>
 </body>
