@@ -1,8 +1,34 @@
-// Reálná GPS data všech 9 sjezdových segmentů z Klínovce (zdroj: Strava aktivity 20.-21. 12. 2026 & CR telemetrie)
+// Reálná GPS data všech 9 sjezdových segmentů, lanovek a bodů zájmu na Klínovci
+export const KLINOVEC_LIFTS = [
+  {
+    name: 'LD CineStar Express (B)',
+    start: [50.40595, 12.97735],
+    end: [50.39655, 12.96935]
+  },
+  {
+    name: 'LD Suzuki (C)',
+    start: [50.40615, 12.97225],
+    end: [50.39745, 12.96775]
+  },
+  {
+    name: 'LD Dámská (A)',
+    start: [50.40325, 12.98275],
+    end: [50.39645, 12.96985]
+  }
+];
+
+export const KLINOVEC_LANDMARKS = [
+  { name: 'Klínovec 1 244 m', lat: 50.3962, lng: 12.9685 },
+  { name: 'Dolní stanice B', lat: 50.4062, lng: 12.9776 },
+  { name: 'Dolní stanice C', lat: 50.4064, lng: 12.9722 },
+  { name: 'Dámská nástup', lat: 50.4035, lng: 12.9830 }
+];
+
 export const KLINOVEC_SEGMENTS = [
   {
     id: 11453807,
     name: 'Klínovec: Pařezovka',
+    shortName: 'Pařezovka (celá)',
     piste: 'Červená 3',
     difficulty: 'red',
     distanceM: 1290,
@@ -27,7 +53,6 @@ export const KLINOVEC_SEGMENTS = [
       [50.40322,12.975843,1000.2],[50.404435,12.976352,975.1],[50.405389,12.976927,960.1],
       [50.405846,12.977297,955.2]
     ],
-    // Přesné mezičasy CR (1:00) pro 6 úseků po ~207 m
     crSplits: [
       { label: '0–210 m (Start)', distM: 210, crSec: 15, crKmh: 51.7 },
       { label: '210–415 m (Horní hang)', distM: 415, crSec: 26, crKmh: 71.2 },
@@ -36,11 +61,12 @@ export const KLINOVEC_SEGMENTS = [
       { label: '830–1040 m (Spodní hang)', distM: 1040, crSec: 52, crKmh: 86.1 },
       { label: '1040–1250 m (Dojezd)', distM: 1250, crSec: 60, crKmh: 82.6 }
     ],
-    tip: 'Letmý start od lanovky (50+ km/h) ušetří 3–4 s hned na prvních 200 m.'
+    tip: 'Letmý start od lanovky (50+ km/h) ušetří 3–4 s na prvních 200 m. Klíčový je padák v 420–630 m.'
   },
   {
     id: 38477795,
     name: '[Klínovec] Pařezovka (3)',
+    shortName: 'Pařezovka (3)',
     piste: 'Červená 3',
     difficulty: 'red',
     distanceM: 1330,
@@ -70,6 +96,7 @@ export const KLINOVEC_SEGMENTS = [
   {
     id: 38572967,
     name: 'Blue upper part',
+    shortName: 'Horní úsek',
     piste: 'Horní Pařezovka',
     difficulty: 'blue',
     distanceM: 400,
@@ -96,6 +123,7 @@ export const KLINOVEC_SEGMENTS = [
   {
     id: 38573000,
     name: 'Red lower part',
+    shortName: 'Dolní sprint',
     piste: 'Dolní Pařezovka',
     difficulty: 'red',
     distanceM: 350,
@@ -122,6 +150,7 @@ export const KLINOVEC_SEGMENTS = [
   {
     id: 38477815,
     name: '[Klínovec] Turistická (10)',
+    shortName: 'Turistická (10)',
     piste: 'Modrá 10',
     difficulty: 'blue',
     distanceM: 1510,
@@ -140,14 +169,15 @@ export const KLINOVEC_SEGMENTS = [
     start: [50.397536, 12.967716, 1238.4],
     end: [50.406196, 12.97225, 1000.4],
     path: [
-      [50.397536,12.967716,1238.4],[50.399831,12.965762,1222.1],[50.4031,12.9689,1110.0],
-      [50.406196,12.97225,1000.4]
+      [50.397536,12.967716,1238.4],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
+      [50.4038,12.9692,1090.0],[50.406196,12.97225,1000.4]
     ],
     tip: 'Zatím zavřená. Jakmile ji otevřou, má ze všech úseků nejnižší laťku na CR (58,7 km/h).'
   },
   {
     id: 8859210,
     name: 'Blaue bis zum Lift',
+    shortName: 'Modrá k Suzuki',
     piste: 'Modrá 10 (k Suzuki)',
     difficulty: 'blue',
     distanceM: 1540,
@@ -166,14 +196,15 @@ export const KLINOVEC_SEGMENTS = [
     start: [50.397499, 12.967724, 1238.8],
     end: [50.405679, 12.972204, 1004.5],
     path: [
-      [50.397499,12.967724,1238.8],[50.399831,12.965762,1222.1],[50.4030,12.9688,1112.0],
-      [50.405679,12.972204,1004.5]
+      [50.397499,12.967724,1238.8],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
+      [50.4036,12.9690,1095.0],[50.405679,12.972204,1004.5]
     ],
     tip: 'Překrývá se s Turistickou (10). Jednou čistou jízdou po otevření vezmeš oba rekordy.'
   },
   {
     id: 40775008,
     name: '[Klínovec] Turistická (10) kratší',
+    shortName: 'Turistická kratší',
     piste: 'Modrá 10',
     difficulty: 'blue',
     distanceM: 1380,
@@ -192,14 +223,15 @@ export const KLINOVEC_SEGMENTS = [
     start: [50.398542, 12.967114, 1229.2],
     end: [50.405983, 12.972177, 1001.8],
     path: [
-      [50.398542,12.967114,1229.2],[50.399831,12.965762,1222.1],[50.4030,12.9689,1110.0],
-      [50.405983,12.972177,1001.8]
+      [50.398542,12.967114,1229.2],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
+      [50.4038,12.9692,1090.0],[50.405983,12.972177,1001.8]
     ],
     tip: 'Kratší varianta Turistické bez plochého začátku. Po otevření třetí rekord na jednu jízdu.'
   },
   {
     id: 38477856,
     name: '[Klínovec] Dámská (2)',
+    shortName: 'Dámská (2)',
     piste: 'Modrá 2',
     difficulty: 'blue',
     distanceM: 1360,
@@ -227,6 +259,7 @@ export const KLINOVEC_SEGMENTS = [
   {
     id: 9118294,
     name: 'Damska (modra)',
+    shortName: 'Dámská (modrá)',
     piste: 'Modrá 2',
     difficulty: 'blue',
     distanceM: 1400,
@@ -253,7 +286,7 @@ export const KLINOVEC_SEGMENTS = [
   }
 ];
 
-// Referenční CR stopa na Pařezovce (11453807) pro porovnání na mapě i v simulaci [t, d, alt, kmh, lat, lng]
+// Referenční CR stopa na Pařezovce (11453807) [t, d, alt, kmh, lat, lng]
 export const PAREZOVKA_CR_TRACE = [
   [0,0,1231.1,29.1,50.396718,12.969448],[3,25.6,1227.6,31.7,50.396851,12.969743],[6,65.9,1220.4,42.3,50.397069,12.970194],
   [9,112.1,1213.4,52.8,50.397313,12.970721],[12,162.3,1207.1,58.7,50.397595,12.971271],[15,215.5,1197.4,62.5,50.397949,12.971771],
