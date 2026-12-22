@@ -115,6 +115,17 @@
         </div>
       </div>
 
+      <!-- Seznam dojetých úseků v aktuální jízdě (hned viditelný nahoře, jakmile nějaký zajedeš) -->
+      <div id="sessionEffortsPanel" class="panel">
+        <div class="panel-head">
+          <h2>Zajeté úseky v této jízdě</h2>
+          <span id="sessionEffortsCount" class="mono muted">0 úseků</span>
+        </div>
+        <div id="sessionEffortsList" class="efforts-list">
+          <p class="empty-note">Jakmile projedeš kterýkoli z 9 úseků Klínovce, tady hned uvidíš přesný čas, rychlost a rozdíl k CR.</p>
+        </div>
+      </div>
+
       <!-- Hlavní lyžařský kokpit: obloukový tachometr + ovládání -->
       <div class="panel panel-cockpit">
         <div class="cockpit-top">
@@ -202,17 +213,6 @@
             <span><i class="swatch sw-mid"></i>50–78</span>
             <span><i class="swatch sw-fast"></i>78+ km/h</span>
           </div>
-        </div>
-      </div>
-
-      <!-- Seznam dojetých úseků v aktuální jízdě -->
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Dokončené úseky v této jízdě</h2>
-          <span id="sessionEffortsCount" class="mono muted">0</span>
-        </div>
-        <div id="sessionEffortsList" class="efforts-list">
-          <p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo simulaci.</p>
         </div>
       </div>
     </section>
