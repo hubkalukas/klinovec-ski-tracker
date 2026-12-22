@@ -158,20 +158,26 @@ function bearingRad(lat1, lon1, lat2, lon2) {
   return Math.atan2(dx, dy);
 }
 
-// Přesná lineární interpolace průjezdu nejbližším bodem u GPS brány
-function interpolateGateTime(prevPt, curPt, gateLat, gateLng) {
-  if (!prevPt) return curPt.t;
+// Přesná vzdálenost bodu (brány) k úsečce [prevPt -> curPt] v metrech + interpolovaný čas průjezdu
+function closestGateApproach(prevPt, curPt, gateLat, gateLng) {
+  if (!prevPt) {
+    return { distM: haversineM(curPt.lat, curPt.lng, gateLat, gateLng), t: curPt.t };
+  }
   const cosLat = Math.cos((gateLat * Math.PI) / 180);
-  const ax = (prevPt.lng - gateLng) * cosLat;
-  const ay = prevPt.lat - gateLat;
-  const bx = (curPt.lng - gateLng) * cosLat;
-  const by = curPt.lat - gateLat;
+  const ax = (prevPt.lng - gateLng) * 111320 * cosLat;
+  const ay = (prevPt.lat - gateLat) * 111320;
+  const bx = (curPt.lng - gateLng) * 111320 * cosLat;
+  const by = (curPt.lat - gateLat) * 111320;
   const dx = bx - ax;
   const dy = by - ay;
   const len2 = dx * dx + dy * dy;
-  if (len2 < 1e-14) return curPt.t;
-  const frac = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
-  return prevPt.t + (curPt.t - prevPt.t) * frac;
+  const frac = len2 < 1e-6 ? 1 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+  const cx = ax + dx * frac;
+  const cy = ay + dy * frac;
+  return {
+    distM: Math.hypot(cx, cy),
+    t: prevPt.t + (curPt.t - prevPt.t) * frac
+  };
 }
 
 function speedToColor(kmh) {
@@ -215,7 +221,14 @@ function loadPrs() {
     if (s.initialPrSec !== null) base[s.id] = s.initialPrSec;
   }
   try {
-    return { ...base, ...JSON.parse(localStorage.getItem(STORAGE_PRS) || '{}') };
+    const saved = JSON.parse(localStorage.getItem(STORAGE_PRS) || '{}');
+    const merged = { ...base };
+    for (const [k, v] of Object.entries(saved)) {
+      if (typeof v === 'number' && (merged[k] === undefined || v < merged[k])) {
+        merged[k] = v;
+      }
+    }
+    return merged;
   } catch {
     return base;
   }
@@ -572,7 +585,7 @@ function stopAndSaveRecording() {
   renderHistory();
 }
 
-function ingestPoint(raw) {
+function ingestPoint(raw, silentBatch = false) {
   const prev = state.points[state.points.length - 1];
   let stepDist = 0;
   let kmh = raw.kmh;
@@ -632,33 +645,35 @@ function ingestPoint(raw) {
     state.mapCenterLng = pt.lng;
   }
 
-  processSegmentGates(prev, pt);
-  updateRideStatsUI();
-  updateActiveSegmentBanner();
-  redrawAllCanvases();
+  processSegmentGates(prev, pt, silentBatch);
+  if (!silentBatch) {
+    updateRideStatsUI();
+    updateActiveSegmentBanner();
+    redrawAllCanvases();
+  }
 }
 
-function processSegmentGates(prevPt, pt) {
+function processSegmentGates(prevPt, pt, silentBatch = false) {
   const now = pt.t;
 
   for (const seg of KLINOVEC_SEGMENTS) {
     const active = state.activeEfforts.get(seg.id);
+    const gateRadius = Math.max(55, seg.gateRadiusM + 15);
 
     if (!active) {
       const coolUntil = state.cooldowns.get(seg.id) || 0;
       if (now < coolUntil) continue;
-      const dStart = haversineM(pt.lat, pt.lng, seg.start[0], seg.start[1]);
-      if (dStart <= seg.gateRadiusM) {
-        const exactStart = interpolateGateTime(prevPt, pt, seg.start[0], seg.start[1]);
+      const startApp = closestGateApproach(prevPt, pt, seg.start[0], seg.start[1]);
+      if (startApp.distM <= gateRadius) {
         state.activeEfforts.set(seg.id, {
           seg,
-          startTime: exactStart,
+          startTime: startApp.t,
           startDist: pt.distTotal,
           maxKmh: pt.kmh,
           halfAnnounced: false,
           points: [pt]
         });
-        if (seg.id === state.targetSegId) {
+        if (!silentBatch && seg.id === state.targetSegId) {
           speak(`Start ${seg.shortName}`);
         }
       }
@@ -668,10 +683,10 @@ function processSegmentGates(prevPt, pt) {
 
       const elapsedSec = (pt.t - active.startTime) / 1000;
       const coveredDist = pt.distTotal - active.startDist;
-      const dEnd = haversineM(pt.lat, pt.lng, seg.end[0], seg.end[1]);
+      const endApp = closestGateApproach(prevPt, pt, seg.end[0], seg.end[1]);
 
       // Hlasový mezičas v polovině hlavního cílového úseku
-      if (!active.halfAnnounced && seg.id === state.targetSegId && coveredDist >= seg.distanceM * 0.5) {
+      if (!silentBatch && !active.halfAnnounced && seg.id === state.targetSegId && coveredDist >= seg.distanceM * 0.5) {
         active.halfAnnounced = true;
         const targetHalf = seg.crSplits ? seg.crSplits[2].crSec : seg.crSec * 0.5;
         const delta = elapsedSec - targetHalf;
@@ -682,14 +697,13 @@ function processSegmentGates(prevPt, pt) {
         }
       }
 
-      if (elapsedSec > 900 || coveredDist > seg.distanceM * 1.9) {
+      if (elapsedSec > 900 || coveredDist > seg.distanceM * 2.1) {
         state.activeEfforts.delete(seg.id);
         continue;
       }
 
-      if (dEnd <= seg.gateRadiusM + 10 && coveredDist >= seg.distanceM * 0.62) {
-        const exactEnd = interpolateGateTime(prevPt, pt, seg.end[0], seg.end[1]);
-        finishSegmentEffort(active, pt, exactEnd);
+      if (endApp.distM <= gateRadius + 10 && coveredDist >= seg.distanceM * 0.58) {
+        finishSegmentEffort(active, pt, endApp.t, silentBatch);
         state.activeEfforts.delete(seg.id);
         state.cooldowns.set(seg.id, now + 35000);
       }
@@ -697,7 +711,7 @@ function processSegmentGates(prevPt, pt) {
   }
 }
 
-function finishSegmentEffort(active, endPt, exactEndTime) {
+function finishSegmentEffort(active, endPt, exactEndTime, silentBatch = false) {
   const seg = active.seg;
   const timeSec = Math.max(1, (exactEndTime - active.startTime) / 1000);
   const actualDist = Math.max(50, endPt.distTotal - active.startDist);
@@ -710,8 +724,11 @@ function finishSegmentEffort(active, endPt, exactEndTime) {
   let prDiffSec = null;
   if (prevPr === null || timeSec < prevPr) {
     prDiffSec = prevPr !== null ? +(timeSec - prevPr).toFixed(1) : null;
-    state.prs[seg.id] = +timeSec.toFixed(1);
-    savePrs();
+    // Demo simulace nikdy nepřepisuje tvoje skutečné uložené PR!
+    if (!state.demoMode) {
+      state.prs[seg.id] = +timeSec.toFixed(1);
+      savePrs();
+    }
     isNewPr = true;
   } else {
     prDiffSec = +(timeSec - prevPr).toFixed(1);
@@ -774,7 +791,7 @@ function finishSegmentEffort(active, endPt, exactEndTime) {
   renderSessionEfforts();
   renderSegmentsList();
 
-  if (effort.id === mainEffort.id || state.recentBatchIds.length === 1) {
+  if (!silentBatch && (effort.id === mainEffort.id || state.recentBatchIds.length === 1)) {
     if (crDiffSec <= 0) {
       speak(`${seg.shortName} v cíli! Čas ${Math.round(timeSec)} sekund. Nový rekord, rychlejší o ${Math.abs(crDiffSec).toFixed(1)} sekundy!`);
     } else if (timeSec <= seg.top10Sec) {
@@ -930,10 +947,11 @@ function updateActiveSegmentBanner() {
 }
 
 function renderSessionEfforts() {
-  els.sessionEffortsCount.textContent = String(state.sessionEfforts.length);
-  if (state.sessionEfforts.length === 0) {
+  const n = state.sessionEfforts.length;
+  els.sessionEffortsCount.textContent = n === 1 ? '1 úsek' : `${n} úseků`;
+  if (n === 0) {
     els.sessionEffortsList.innerHTML =
-      '<p class="empty-note">Zatím nebyl projet žádný úsek. Spusť GPS záznam na svahu nebo vyzkoušej Demo simulaci.</p>';
+      '<p class="empty-note">Jakmile projedeš kterýkoli z 9 úseků Klínovce, tady hned uvidíš přesný čas, rychlost a rozdíl k CR.</p>';
     return;
   }
   els.sessionEffortsList.innerHTML = state.sessionEfforts
@@ -945,7 +963,7 @@ function renderSessionEfforts() {
         <span class="muted">${e.piste} · průměr ${fmtNum(e.avgKmh)} km/h · max ${fmtNum(e.maxKmh)} km/h</span>
       </div>
       <div class="effort-stats">
-        <strong class="mono">${fmtSec(e.timeSec, 1)}</strong>
+        <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
         <span class="mono ${e.crDiffSec <= 0 ? 'is-fast' : 'is-close'}">${e.crDiffSec <= 0 ? '' : '+'}${fmtNum(e.crDiffSec)} s CR</span>
       </div>
     </div>`
@@ -1630,11 +1648,21 @@ ${trkpts}
 </gpx>`;
 }
 
-function downloadRunGpx(run) {
+function downloadRunGpx(run, openStrava = false) {
   const xml = buildGpxXml(run);
   const d = new Date(run.createdAt);
   const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
   const filename = `Klinovec_${stamp}.gpx`;
+
+  if (openStrava && window.AndroidSkiBridge && typeof window.AndroidSkiBridge.saveGpxAndOpenStrava === 'function') {
+    try {
+      window.AndroidSkiBridge.saveGpxAndOpenStrava(filename, xml);
+      return;
+    } catch (err) {
+      alert(`Chyba ukládání GPX: ${err.message}`);
+      return;
+    }
+  }
 
   if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.saveAndShareGpx === 'function') {
     try {
@@ -1655,6 +1683,9 @@ function downloadRunGpx(run) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (openStrava) {
+    window.open('https://www.strava.com/upload/select', '_blank', 'noopener,noreferrer');
+  }
 }
 
 async function uploadRunToStravaApi(run, btnEl) {
@@ -1746,7 +1777,7 @@ function renderSegmentsList() {
             <strong>${s.name}</strong>
             ${s.status === 'closed' ? '<span class="closed-tag">Zatím zavřeno</span>' : ''}
           </div>
-          <span class="mono muted">${fmtNum(s.distanceM / 1000, 2)} km · -${s.dropM} m (${fmtNum(s.gradePct, 1)} %)</span>
+          <span class="mono seg-pr-pill">${myPr !== null ? `Tvůj čas: ${fmtSec(myPr, 1)}` : 'Zatím bez času'}</span>
         </div>
 
         <div class="seg-stats-grid">
@@ -1824,9 +1855,23 @@ function renderHistory() {
         hour: '2-digit',
         minute: '2-digit'
       });
-      const effortsBadges = run.efforts.length
-        ? run.efforts.map((e) => `${e.segName}: ${fmtSec(e.timeSec, 1)}`).join(' | ')
-        : 'Bez projetého úseku';
+      const effortsHtml = run.efforts.length
+        ? `<div class="history-efforts-table">${run.efforts
+            .map(
+              (e) => `
+          <div class="he-row">
+            <div>
+              <strong>${e.segName}</strong>
+              <div class="muted">průměr ${fmtNum(e.avgKmh, 1)} · max ${fmtNum(e.maxKmh, 1)} km/h</div>
+            </div>
+            <div class="he-right">
+              <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
+              <span class="mono ${e.crDiffSec <= 0 ? 'is-fast' : 'is-close'}">${e.crDiffSec <= 0 ? '' : '+'}${fmtNum(e.crDiffSec, 1)} s</span>
+            </div>
+          </div>`
+            )
+            .join('')}</div>`
+        : '<div class="muted">Bez projetého úseku (pravděpodobně mimo brány Klínovce)</div>';
       return `
       <article class="history-card">
         <div class="history-top">
@@ -1842,20 +1887,28 @@ function renderHistory() {
           <div><span class="muted">Sjezdy / Klesání</span><div class="mono"><strong>${run.runCount || 1}x · ${run.dropM} m</strong></div></div>
           <div><span class="muted">Max rychlost</span><div class="mono"><strong>${fmtNum(run.maxSpeedKmh, 1)} km/h</strong></div></div>
         </div>
-        <div class="muted">${effortsBadges}</div>
+        ${effortsHtml}
         <div class="history-actions">
-          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Stáhnout / Sdílet GPX</button>
-          <button type="button" class="btn-secondary btn-small api-upload-btn" data-id="${run.id}">Odeslat přes Strava API</button>
+          <button type="button" class="btn-primary btn-small strava-gpx-btn" data-id="${run.id}">Uložit GPX + Otevřít Stravu</button>
+          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Sdílet / Stáhnout GPX</button>
+          <button type="button" class="btn-secondary btn-small api-upload-btn" data-id="${run.id}">API upload</button>
           <button type="button" class="btn-ghost btn-small del-run-btn" data-id="${run.id}">Smazat</button>
         </div>
       </article>`;
     })
     .join('');
 
+  els.historyList.querySelectorAll('.strava-gpx-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const run = state.history.find((r) => r.id === btn.dataset.id);
+      if (run) downloadRunGpx(run, true);
+    });
+  });
+
   els.historyList.querySelectorAll('.dl-gpx-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const run = state.history.find((r) => r.id === btn.dataset.id);
-      if (run) downloadRunGpx(run);
+      if (run) downloadRunGpx(run, false);
     });
   });
 
@@ -1912,11 +1965,11 @@ els.clearHistoryBtn.addEventListener('click', () => {
   }
 });
 
-// Callbacky nativní Android GPS (APK)
+// Callbacky nativní Android GPS služby (APK - funguje i se zhasnutým displejem v kapse!)
 window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp) => {
   if (state.paused || !state.recording || state.demoMode) return;
-  els.gpsStatus.textContent = `Android GPS ±${Math.round(accuracy)} m`;
-  if (accuracy > 45 && state.points.length > 0) return;
+  els.gpsStatus.textContent = `GPS na pozadí ±${Math.round(accuracy)} m`;
+  if (accuracy > 80 && state.points.length > 0) return;
   ingestPoint({
     t: timestamp || Date.now(),
     lat,
@@ -1925,6 +1978,46 @@ window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp) => {
     kmh: typeof speedMs === 'number' && speedMs >= 0 ? speedMs * 3.6 : null,
     acc: accuracy
   });
+};
+
+// Dávková synchronizace bodů nasbíraných na pozadí v kapse po odemknutí telefonu
+window.onNativeSyncBatch = (samples, sessionStartMs) => {
+  if (!Array.isArray(samples) || samples.length === 0) return;
+  if (!state.recording) {
+    state.recording = true;
+    state.paused = false;
+    state.demoMode = false;
+    state.startTimestamp = sessionStartMs || Date.now();
+    state.elapsedMs = Date.now() - state.startTimestamp;
+    state.lastTickMs = Date.now();
+    els.startBtn.hidden = true;
+    els.pauseBtn.hidden = false;
+    els.stopBtn.hidden = false;
+    els.recState.textContent = 'Záznam aktivní (GPS v kapse)';
+    els.headerStatus.textContent = 'Záznam GPS na pozadí aktivní';
+  }
+  const lastRecordedT = state.points.length ? state.points[state.points.length - 1].t : 0;
+  for (const s of samples) {
+    const [t, lat, lng, alt, speedMs, acc] = s;
+    if (t <= lastRecordedT) continue;
+    ingestPoint(
+      {
+        t,
+        lat,
+        lng,
+        alt: typeof alt === 'number' && !Number.isNaN(alt) ? alt : state.liveAltM,
+        kmh: typeof speedMs === 'number' && speedMs >= 0 ? speedMs * 3.6 : null,
+        acc
+      },
+      true
+    );
+  }
+  state.elapsedMs = Math.max(state.elapsedMs, Date.now() - state.startTimestamp);
+  els.recTimer.textContent = fmtClockHms(state.elapsedMs);
+  updateRideStatsUI();
+  updateActiveSegmentBanner();
+  renderSessionEfforts();
+  redrawAllCanvases();
 };
 
 window.onNativeGpsStatus = (msg) => {
