@@ -856,6 +856,46 @@ body.dark .map-legend {
 
 .history-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 
+.history-efforts-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.he-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-alt);
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 0.84rem;
+}
+
+.he-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.effort-time-big {
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.seg-pr-pill {
+  font-size: 0.88rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
 @media (min-width: 640px) {
   .desktop-tabs { display: grid; }
   .bottom-nav { display: none; }
