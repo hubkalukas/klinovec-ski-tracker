@@ -1,4 +1,4 @@
-const CACHE_NAME = 'klinovec-ski-v2';
+const CACHE_NAME = 'klinovec-ski-v3';
 const ASSETS = [
   './',
   './index.html',
