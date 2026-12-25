@@ -26,12 +26,18 @@ const state = {
   elapsedMs: 0,
   lastTickMs: 0,
 
-  points: [], // { t, lat, lng, alt, kmh, acc, distTotal, heading }
+  points: [], // { t, lat, lng, alt, kmh, acc, distTotal, heading, gPeak, gLat, yawDegS, vibRms, turnsCum, imuState }
+  altWindow: [],
   totalDistM: 0,
   totalDropM: 0,
   maxSpeedKmh: 0,
   liveSpeedKmh: 0,
   liveAltM: 1233,
+  liveG: 1.0,
+  maxSessionG: 1.0,
+  liveTurns: 0,
+  liveVibRms: 0,
+  sensorSummary: 'IMU připraveno',
   motionState: 'idle', // 'idle' | 'skiing' | 'lift'
   runCount: 0,
   currentDescentDropM: 0,
@@ -81,6 +87,8 @@ const els = {
   runsDrop: $('runsDrop'),
   totalDist: $('totalDist'),
   liveAlt: $('liveAlt'),
+  liveGTurns: $('liveGTurns'),
+  liveImuBadge: $('liveImuBadge'),
 
   startBtn: $('startBtn'),
   pauseBtn: $('pauseBtn'),
@@ -109,6 +117,8 @@ const els = {
   resCrDiff: $('resCrDiff'),
   resSpeeds: $('resSpeeds'),
   resPrDiff: $('resPrDiff'),
+  resImu: $('resImu'),
+  resVib: $('resVib'),
   resSplitsWrap: $('resSplitsWrap'),
   resSplitsTable: $('resSplitsTable'),
   resultCanvas: $('resultCanvas'),
@@ -156,6 +166,20 @@ function bearingRad(lat1, lon1, lat2, lon2) {
   const dx = (lon2 - lon1) * cosLat;
   const dy = lat2 - lat1;
   return Math.atan2(dx, dy);
+}
+
+function angleDiffDeg(aRad, bRad) {
+  let d = ((aRad - bRad) * 180) / Math.PI;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return Math.abs(d);
+}
+
+function describeVib(vib) {
+  if (!vib || vib < 0.3) return 'Bez IMU dat';
+  if (vib < 1.8) return `Hladká (${fmtNum(vib, 1)} m/s²)`;
+  if (vib < 3.4) return `Rychlý carving (${fmtNum(vib, 1)} m/s²)`;
+  return `Tvrdá / led (${fmtNum(vib, 1)} m/s²)`;
 }
 
 // Přesná vzdálenost bodu (brány) k úsečce [prevPt -> curPt] v metrech + interpolovaný čas průjezdu
@@ -442,15 +466,32 @@ function buildRunObject(customTitle) {
     dropM: Math.round(state.totalDropM),
     runCount: state.runCount,
     maxSpeedKmh: +state.maxSpeedKmh.toFixed(1),
+    maxG: +state.maxSessionG.toFixed(2),
+    turns: state.liveTurns,
+    sensors: state.sensorSummary,
     efforts: state.sessionEfforts.map((e) => ({
       segId: e.segId,
       segName: e.segName,
       timeSec: e.timeSec,
       avgKmh: e.avgKmh,
       maxKmh: e.maxKmh,
-      crDiffSec: e.crDiffSec
+      crDiffSec: e.crDiffSec,
+      maxG: e.maxG || 1.0,
+      turns: e.turns || 0,
+      avgVib: e.avgVib || 0
     })),
-    points: state.points.map((p) => [p.t, +p.lat.toFixed(6), +p.lng.toFixed(6), +p.alt.toFixed(1)])
+    points: state.points.map((p) => [
+      p.t,
+      +p.lat.toFixed(6),
+      +p.lng.toFixed(6),
+      +p.alt.toFixed(1),
+      +(p.gPeak || 1.0).toFixed(2),
+      +(p.gLat || 0).toFixed(2),
+      +(p.yawDegS || 0).toFixed(1),
+      +(p.vibRms || 0).toFixed(2),
+      p.turnsCum || 0,
+      p.imuState || 'idle'
+    ])
   };
 }
 
@@ -463,10 +504,15 @@ function startRecording(isDemo = false) {
   state.elapsedMs = 0;
   state.lastTickMs = Date.now();
   state.points = [];
+  state.altWindow = [];
   state.totalDistM = 0;
   state.totalDropM = 0;
   state.maxSpeedKmh = 0;
   state.liveSpeedKmh = 0;
+  state.liveG = 1.0;
+  state.maxSessionG = 1.0;
+  state.liveTurns = 0;
+  state.liveVibRms = 0;
   state.motionState = 'idle';
   state.runCount = 0;
   state.currentDescentDropM = 0;
@@ -580,8 +626,8 @@ function stopAndSaveRecording() {
   els.pauseBtn.hidden = true;
   els.stopBtn.hidden = true;
   els.recState.textContent = state.points.length >= 2 ? 'Jízda uložena (připraveno pro Stravu)' : 'Záznam ukončen';
-  els.gpsStatus.textContent = 'GPS: neaktivní';
-  els.headerStatus.textContent = 'GPS připraveno · 9 sjezdových úseků';
+  els.gpsStatus.textContent = 'GPS + IMU: neaktivní';
+  els.headerStatus.textContent = 'GPS + IMU připraveno · 11 sjezdových úseků';
   renderHistory();
 }
 
@@ -589,7 +635,8 @@ function ingestPoint(raw, silentBatch = false) {
   const prev = state.points[state.points.length - 1];
   let stepDist = 0;
   let kmh = raw.kmh;
-  let heading = prev ? prev.heading : 0;
+  let heading = prev ? prev.heading : null;
+  let hasValidHeading = false;
 
   if (prev) {
     stepDist = haversineM(prev.lat, prev.lng, raw.lat, raw.lng);
@@ -598,7 +645,10 @@ function ingestPoint(raw, silentBatch = false) {
       kmh = (stepDist / dtSec) * 3.6;
     }
     if (kmh > 145) return;
-    if (stepDist > 1.5) heading = bearingRad(prev.lat, prev.lng, raw.lat, raw.lng);
+    if (stepDist > 1.2) {
+      heading = bearingRad(prev.lat, prev.lng, raw.lat, raw.lng);
+      hasValidHeading = true;
+    }
     state.totalDistM += stepDist;
 
     const dAlt = raw.alt - prev.alt;
@@ -606,23 +656,53 @@ function ingestPoint(raw, silentBatch = false) {
       state.totalDropM += -dAlt;
       state.currentDescentDropM += -dAlt;
     }
-
-    // Automatická detekce: sjezd vs. lanovka vs. klid + počítání sjezdů
-    if (kmh > 18 && dAlt <= 1.2) {
-      state.motionState = 'skiing';
-      if (!state.inDescent && state.currentDescentDropM > 25) {
-        state.inDescent = true;
-        state.runCount++;
-      }
-    } else if (kmh >= 5 && kmh <= 22 && dAlt > 0.35) {
-      state.motionState = 'lift';
-      state.inDescent = false;
-      state.currentDescentDropM = 0;
-    } else if (kmh < 4) {
-      state.motionState = 'idle';
-    }
   } else {
     kmh = kmh || 0;
+  }
+
+  // Klouzavé 8s okno nadmořské výšky pro spolehlivou detekci lanovky (i bez barometru)
+  if (typeof raw.alt === 'number' && !Number.isNaN(raw.alt)) {
+    state.altWindow.push([raw.t, raw.alt]);
+    while (state.altWindow.length > 2 && raw.t - state.altWindow[0][0] > 8000) {
+      state.altWindow.shift();
+    }
+  }
+  let vVertMs = 0;
+  if (state.altWindow.length >= 2) {
+    const dtWin = (state.altWindow[state.altWindow.length - 1][0] - state.altWindow[0][0]) / 1000;
+    if (dtWin >= 2.0) {
+      vVertMs = (state.altWindow[state.altWindow.length - 1][1] - state.altWindow[0][1]) / dtWin;
+    }
+  }
+
+  const gPeak = typeof raw.gPeak === 'number' ? raw.gPeak : 1.0;
+  const gLat = typeof raw.gLat === 'number' ? raw.gLat : 0.0;
+  const yawDegS = typeof raw.yawDegS === 'number' ? raw.yawDegS : 0.0;
+  const vibRms = typeof raw.vibRms === 'number' ? raw.vibRms : 0.0;
+  const turnsCum = typeof raw.turnsCum === 'number' ? raw.turnsCum : state.liveTurns;
+
+  // Fúze IMU stavu + GPS sklonu pro detekci Lanovka vs. Sjezd vs. Klid
+  let imuState = raw.imuState || null;
+  if (!imuState) {
+    if (vVertMs > 0.35 && kmh >= 4 && kmh <= 24.5) imuState = 'lift';
+    else if (kmh >= 14 && vVertMs <= 0.3) imuState = 'ski';
+    else imuState = 'idle';
+  }
+  // Dodatečná pojistka z 8s GPS stoupání (kdyby IMU ještě nebylo kalibrováno)
+  if (vVertMs > 0.45 && kmh < 24.5 && vibRms < 1.5) imuState = 'lift';
+
+  if (imuState === 'ski') {
+    state.motionState = 'skiing';
+    if (!state.inDescent && state.currentDescentDropM > 25) {
+      state.inDescent = true;
+      state.runCount++;
+    }
+  } else if (imuState === 'lift') {
+    state.motionState = 'lift';
+    state.inDescent = false;
+    state.currentDescentDropM = 0;
+  } else {
+    state.motionState = 'idle';
   }
 
   const pt = {
@@ -633,11 +713,23 @@ function ingestPoint(raw, silentBatch = false) {
     kmh: Math.max(0, kmh),
     acc: raw.acc || 5,
     distTotal: state.totalDistM,
-    heading
+    heading: heading ?? 0,
+    hasValidHeading,
+    vVertMs,
+    gPeak,
+    gLat,
+    yawDegS,
+    vibRms,
+    turnsCum,
+    imuState
   };
   state.points.push(pt);
   state.liveSpeedKmh = pt.kmh;
   state.liveAltM = pt.alt;
+  state.liveG = gPeak;
+  if (gPeak > state.maxSessionG) state.maxSessionG = gPeak;
+  state.liveTurns = turnsCum;
+  state.liveVibRms = vibRms;
   if (pt.kmh > state.maxSpeedKmh) state.maxSpeedKmh = pt.kmh;
 
   if (state.mapFollow) {
@@ -655,21 +747,39 @@ function ingestPoint(raw, silentBatch = false) {
 
 function processSegmentGates(prevPt, pt, silentBatch = false) {
   const now = pt.t;
+  const isLift = pt.imuState === 'lift' || (pt.vVertMs > 0.35 && pt.kmh < 24.5);
 
   for (const seg of KLINOVEC_SEGMENTS) {
     const active = state.activeEfforts.get(seg.id);
-    const gateRadius = Math.max(55, seg.gateRadiusM + 15);
+    const startRadius = Math.max(44, seg.gateRadiusM + 6);
+    const endRadius = Math.max(55, seg.gateRadiusM + 15);
+    const segHdg = bearingRad(seg.start[0], seg.start[1], seg.path[1][0], seg.path[1][1]);
+    const hdgOk = pt.hasValidHeading ? angleDiffDeg(pt.heading, segHdg) <= 75 : pt.kmh > 18;
+    const movingDownhill = !isLift && pt.kmh >= 8.5 && hdgOk;
+    const startApp = closestGateApproach(prevPt, pt, seg.start[0], seg.start[1]);
 
     if (!active) {
       const coolUntil = state.cooldowns.get(seg.id) || 0;
       if (now < coolUntil) continue;
-      const startApp = closestGateApproach(prevPt, pt, seg.start[0], seg.start[1]);
-      if (startApp.distM <= gateRadius) {
+      // Lift-lock + směrová kontrola: brána nesmí sepnout při jízdě nahoru na lanovce!
+      if (startApp.distM <= startRadius && movingDownhill) {
+        const midPt = seg.path[Math.floor(seg.path.length / 2)];
         state.activeEfforts.set(seg.id, {
           seg,
           startTime: startApp.t,
           startDist: pt.distTotal,
+          bestStartDist: startApp.distM,
+          startTurns: pt.turnsCum || 0,
           maxKmh: pt.kmh,
+          maxG: pt.gPeak || 1.0,
+          maxLatG: pt.gLat || 0.0,
+          vibSum: pt.vibRms || 0,
+          vibCount: pt.vibRms > 0 ? 1 : 0,
+          midPt,
+          midPassed: seg.distanceM < 500,
+          bestEndDist: Infinity,
+          bestEndTime: 0,
+          inEndZone: false,
           halfAnnounced: false,
           points: [pt]
         });
@@ -680,12 +790,32 @@ function processSegmentGates(prevPt, pt, silentBatch = false) {
     } else {
       active.points.push(pt);
       if (pt.kmh > active.maxKmh) active.maxKmh = pt.kmh;
+      if ((pt.gPeak || 1.0) > active.maxG) active.maxG = pt.gPeak || 1.0;
+      if ((pt.gLat || 0.0) > active.maxLatG) active.maxLatG = pt.gLat || 0.0;
+      if (pt.vibRms > 0) {
+        active.vibSum += pt.vibRms;
+        active.vibCount += 1;
+      }
+
+      const coveredDist = pt.distTotal - active.startDist;
+
+      // Přesnější přichycení startovní čáry, pokud lyžař projíždí blíže středu brány v prvních 70 m
+      if (coveredDist < 70 && startApp.distM < active.bestStartDist && movingDownhill) {
+        active.startTime = startApp.t;
+        active.startDist = pt.distTotal;
+        active.startTurns = pt.turnsCum || 0;
+        active.bestStartDist = startApp.distM;
+      }
+
+      // Kontrola průjezdu středem sjezdovky (odliší Pařezovku od Přemostěné, které sdílí lanovku!)
+      if (!active.midPassed && active.midPt) {
+        const dMid = haversineM(pt.lat, pt.lng, active.midPt[0], active.midPt[1]);
+        if (dMid <= 170) active.midPassed = true;
+      }
 
       const elapsedSec = (pt.t - active.startTime) / 1000;
-      const coveredDist = pt.distTotal - active.startDist;
       const endApp = closestGateApproach(prevPt, pt, seg.end[0], seg.end[1]);
 
-      // Hlasový mezičas v polovině hlavního cílového úseku
       if (!silentBatch && !active.halfAnnounced && seg.id === state.targetSegId && coveredDist >= seg.distanceM * 0.5) {
         active.halfAnnounced = true;
         const targetHalf = seg.crSplits ? seg.crSplits[2].crSec : seg.crSec * 0.5;
@@ -697,15 +827,29 @@ function processSegmentGates(prevPt, pt, silentBatch = false) {
         }
       }
 
-      if (elapsedSec > 900 || coveredDist > seg.distanceM * 2.1) {
+      if (elapsedSec > 900 || coveredDist > seg.distanceM * 2.1 || (isLift && coveredDist < 180)) {
         state.activeEfforts.delete(seg.id);
         continue;
       }
 
-      if (endApp.distM <= gateRadius + 10 && coveredDist >= seg.distanceM * 0.58) {
-        finishSegmentEffort(active, pt, endApp.t, silentBatch);
-        state.activeEfforts.delete(seg.id);
-        state.cooldowns.set(seg.id, now + 35000);
+      // Přesné protnutí cílové čáry (čeká na nejbližší průjezd bránou místo brzkého uříznutí o 4 s)
+      if (active.midPassed && coveredDist >= seg.distanceM * 0.60) {
+        if (endApp.distM <= endRadius) {
+          active.inEndZone = true;
+          if (endApp.distM < active.bestEndDist) {
+            active.bestEndDist = endApp.distM;
+            active.bestEndTime = endApp.t;
+          }
+          if (endApp.distM <= 14 || endApp.distM > active.bestEndDist + 3.0) {
+            finishSegmentEffort(active, pt, active.bestEndTime || endApp.t, silentBatch);
+            state.activeEfforts.delete(seg.id);
+            state.cooldowns.set(seg.id, now + 35000);
+          }
+        } else if (active.inEndZone) {
+          finishSegmentEffort(active, pt, active.bestEndTime || endApp.t, silentBatch);
+          state.activeEfforts.delete(seg.id);
+          state.cooldowns.set(seg.id, now + 35000);
+        }
       }
     }
   }
@@ -755,6 +899,9 @@ function finishSegmentEffort(active, endPt, exactEndTime, silentBatch = false) {
     });
   }
 
+  const turnsInSeg = Math.max(0, (endPt.turnsCum || 0) - (active.startTurns || 0));
+  const avgVib = active.vibCount > 0 ? +(active.vibSum / active.vibCount).toFixed(2) : 0;
+
   const effort = {
     id: `eff_${Date.now()}_${seg.id}`,
     finishedAt: endPt.t,
@@ -766,6 +913,10 @@ function finishSegmentEffort(active, endPt, exactEndTime, silentBatch = false) {
     timeSec: +timeSec.toFixed(1),
     avgKmh: +avgKmh.toFixed(1),
     maxKmh: +maxKmh.toFixed(1),
+    maxG: +(active.maxG || 1.0).toFixed(2),
+    maxLatG: +(active.maxLatG || 0).toFixed(2),
+    turns: turnsInSeg,
+    avgVib,
     crSec: seg.crSec,
     crDiffSec,
     top10Sec: seg.top10Sec,
@@ -774,7 +925,7 @@ function finishSegmentEffort(active, endPt, exactEndTime, silentBatch = false) {
     prDiffSec,
     actualDistM: Math.round(actualDist),
     splits,
-    points: active.points.map((p) => [p.lat, p.lng, p.kmh, p.alt])
+    points: active.points.map((p) => [p.lat, p.lng, p.kmh, p.alt, p.gPeak || 1.0])
   };
 
   state.sessionEfforts.unshift(effort);
@@ -856,6 +1007,13 @@ function showInstantResult(effort) {
     els.resPrDiff.className = 'mono';
   }
 
+  if (els.resImu) {
+    els.resImu.textContent = `${fmtNum(effort.maxG || 1.0, 2)} G · ${effort.turns || 0} obl.`;
+  }
+  if (els.resVib) {
+    els.resVib.textContent = describeVib(effort.avgVib || 0);
+  }
+
   if (effort.splits) {
     els.resSplitsWrap.hidden = false;
     els.resSplitsTable.innerHTML = effort.splits
@@ -883,6 +1041,12 @@ function updateRideStatsUI() {
   els.runsDrop.textContent = `${state.runCount}x · ${Math.round(state.totalDropM)} m`;
   els.totalDist.textContent = `${fmtNum(state.totalDistM / 1000, 2)} km`;
   els.liveAlt.textContent = `${Math.round(state.liveAltM)} m`;
+  if (els.liveGTurns) {
+    els.liveGTurns.textContent = `${fmtNum(state.liveG, 1)} G · ${state.liveTurns} obl.`;
+  }
+  if (els.liveImuBadge) {
+    els.liveImuBadge.textContent = state.sensorSummary;
+  }
   els.pointsCount.textContent = `${state.points.length} bodů`;
 
   const motionMap = {
@@ -960,7 +1124,7 @@ function renderSessionEfforts() {
     <div class="effort-item" data-effort-idx="${idx}">
       <div class="effort-meta">
         <strong>${e.segName}</strong>
-        <span class="muted">${e.piste} · průměr ${fmtNum(e.avgKmh)} km/h · max ${fmtNum(e.maxKmh)} km/h</span>
+        <span class="muted">${e.piste} · prům. ${fmtNum(e.avgKmh)} · max ${fmtNum(e.maxKmh)} km/h · ${fmtNum(e.maxG || 1.0, 1)} G · ${e.turns || 0} obl.</span>
       </div>
       <div class="effort-stats">
         <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
@@ -1022,18 +1186,35 @@ function buildDemoPoints(scenario) {
         const lat = a[0] + (b[0] - a[0]) * u;
         const lng = a[1] + (b[1] - a[1]) * u + sway;
         const alt = a[2] + (b[2] - a[2]) * u;
-        out.push({ t: Math.round(curT), lat, lng, alt, kmh: segKmh, acc: 4 });
+        const wave = Math.abs(Math.sin((i * steps + k) * 0.35));
+        const gPeak = +(1.05 + wave * (fast ? 0.85 : 1.15)).toFixed(2);
+        const gLat = +(wave * (fast ? 0.7 : 0.95)).toFixed(2);
+        const turnsCum = Math.floor((i * steps + k) / (fast ? 9 : 6));
+        out.push({
+          t: Math.round(curT),
+          lat,
+          lng,
+          alt,
+          kmh: segKmh,
+          acc: 4,
+          gPeak,
+          gLat,
+          yawDegS: +(wave * 55).toFixed(1),
+          vibRms: +(1.9 + wave * 1.6).toFixed(2),
+          turnsCum,
+          imuState: 'ski'
+        });
         curT += ((d / steps) / (segKmh / 3.6)) * 1000;
       }
     }
     const last = trace[trace.length - 1];
-    out.push({ t: Math.round(curT), lat: last[0], lng: last[1], alt: last[2], kmh: fast ? 80 : 60, acc: 4 });
+    out.push({ t: Math.round(curT), lat: last[0], lng: last[1], alt: last[2], kmh: fast ? 80 : 60, acc: 4, gPeak: 1.2, gLat: 0.3, yawDegS: 12, vibRms: 2.1, turnsCum: out[out.length - 1]?.turnsCum || 8, imuState: 'ski' });
     return out;
   }
 
-  const segId = scenario === 'damska' ? 9118294 : 38477815;
+  const segId = scenario === 'damska' ? 9118294 : scenario === 'premostena' ? 38556431 : 38477815;
   const seg = KLINOVEC_SEGMENTS.find((s) => s.id === segId);
-  const targetKmh = scenario === 'damska' ? 71 : 63;
+  const targetKmh = scenario === 'damska' ? 71 : scenario === 'premostena' ? 56 : 63;
   let curT = baseTime;
   for (let i = 0; i < seg.path.length - 1; i++) {
     const a = seg.path[i], b = seg.path[i + 1];
@@ -1042,24 +1223,32 @@ function buildDemoPoints(scenario) {
     for (let k = 0; k < steps; k++) {
       const u = k / steps;
       const kmh = targetKmh * (0.85 + 0.25 * Math.sin(((i + u) / seg.path.length) * Math.PI));
+      const wave = Math.abs(Math.sin((i * steps + k) * 0.4));
       out.push({
         t: Math.round(curT),
         lat: a[0] + (b[0] - a[0]) * u,
         lng: a[1] + (b[1] - a[1]) * u,
         alt: a[2] + (b[2] - a[2]) * u,
         kmh,
-        acc: 4
+        acc: 4,
+        gPeak: +(1.1 + wave * 0.9).toFixed(2),
+        gLat: +(wave * 0.75).toFixed(2),
+        yawDegS: +(wave * 48).toFixed(1),
+        vibRms: +(1.8 + wave * 1.4).toFixed(2),
+        turnsCum: Math.floor((i * steps + k) / 7),
+        imuState: 'ski'
       });
       curT += ((d / steps) / (kmh / 3.6)) * 1000;
     }
   }
   const end = seg.path[seg.path.length - 1];
-  out.push({ t: Math.round(curT), lat: end[0], lng: end[1], alt: end[2], kmh: targetKmh * 0.9, acc: 4 });
+  out.push({ t: Math.round(curT), lat: end[0], lng: end[1], alt: end[2], kmh: targetKmh * 0.9, acc: 4, gPeak: 1.2, gLat: 0.3, yawDegS: 10, vibRms: 1.9, turnsCum: out[out.length - 1]?.turnsCum || 10, imuState: 'ski' });
   return out;
 }
 
 function runDemoScenario(scenario) {
   if (scenario.startsWith('parezovka')) state.targetSegId = 11453807;
+  else if (scenario === 'premostena') state.targetSegId = 38556431;
   else if (scenario === 'damska') state.targetSegId = 9118294;
   else state.targetSegId = 38477815;
   els.targetSegSelect.value = String(state.targetSegId);
@@ -1648,6 +1837,33 @@ ${trkpts}
 </gpx>`;
 }
 
+function downloadRunTelemetryJson(run) {
+  const jsonStr = JSON.stringify(run, null, 2);
+  const d = new Date(run.createdAt);
+  const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
+  const filename = `Klinovec_IMU_${stamp}.json`;
+
+  if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.saveAndShareGpx === 'function') {
+    try {
+      window.AndroidSkiBridge.saveAndShareGpx(filename, jsonStr);
+      return;
+    } catch (err) {
+      alert(`Chyba ukládání JSON: ${err.message}`);
+      return;
+    }
+  }
+
+  const blob = new Blob([jsonStr], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function downloadRunGpx(run, openStrava = false) {
   const xml = buildGpxXml(run);
   const d = new Date(run.createdAt);
@@ -1760,8 +1976,8 @@ function renderMapSegmentStrip() {
 
 function renderSegmentsList() {
   const filtered = KLINOVEC_SEGMENTS.filter((s) => {
-    if (state.segmentFilter === 'open') return s.status === 'open';
-    if (state.segmentFilter === 'closed') return s.status === 'closed';
+    if (state.segmentFilter === 'red') return s.difficulty === 'red';
+    if (state.segmentFilter === 'blue') return s.difficulty === 'blue';
     return true;
   });
 
@@ -1862,7 +2078,7 @@ function renderHistory() {
           <div class="he-row">
             <div>
               <strong>${e.segName}</strong>
-              <div class="muted">průměr ${fmtNum(e.avgKmh, 1)} · max ${fmtNum(e.maxKmh, 1)} km/h</div>
+              <div class="muted">prům. ${fmtNum(e.avgKmh, 1)} · max ${fmtNum(e.maxKmh, 1)} km/h${e.maxG ? ` · ${fmtNum(e.maxG, 1)} G · ${e.turns || 0} obl.` : ''}</div>
             </div>
             <div class="he-right">
               <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
@@ -1877,7 +2093,7 @@ function renderHistory() {
         <div class="history-top">
           <div>
             <strong>${run.title}</strong>
-            <div class="muted">${dt}</div>
+            <div class="muted">${dt}${run.maxG ? ` · Max ${fmtNum(run.maxG, 1)} G · ${run.turns || 0} oblouků` : ''}</div>
           </div>
           <span class="mono muted">${run.points.length} bodů</span>
         </div>
@@ -1890,8 +2106,8 @@ function renderHistory() {
         ${effortsHtml}
         <div class="history-actions">
           <button type="button" class="btn-primary btn-small strava-gpx-btn" data-id="${run.id}">Uložit GPX + Otevřít Stravu</button>
-          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Sdílet / Stáhnout GPX</button>
-          <button type="button" class="btn-secondary btn-small api-upload-btn" data-id="${run.id}">API upload</button>
+          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Sdílet GPX</button>
+          <button type="button" class="btn-secondary btn-small dl-json-btn" data-id="${run.id}">IMU JSON</button>
           <button type="button" class="btn-ghost btn-small del-run-btn" data-id="${run.id}">Smazat</button>
         </div>
       </article>`;
@@ -1912,10 +2128,10 @@ function renderHistory() {
     });
   });
 
-  els.historyList.querySelectorAll('.api-upload-btn').forEach((btn) => {
+  els.historyList.querySelectorAll('.dl-json-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const run = state.history.find((r) => r.id === btn.dataset.id);
-      if (run) uploadRunToStravaApi(run, btn);
+      if (run) downloadRunTelemetryJson(run);
     });
   });
 
@@ -1965,10 +2181,17 @@ els.clearHistoryBtn.addEventListener('click', () => {
   }
 });
 
-// Callbacky nativní Android GPS služby (APK - funguje i se zhasnutým displejem v kapse!)
-window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp) => {
+// Callbacky nativní Android GPS + IMU služby (APK - funguje i se zhasnutým displejem v kapse!)
+window.onNativeSensorsReady = (summary) => {
+  if (summary) {
+    state.sensorSummary = summary;
+    if (els.liveImuBadge) els.liveImuBadge.textContent = summary;
+  }
+};
+
+window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp, gPeak, gLat, yawDegS, vibRms, turnsCum, imuState) => {
   if (state.paused || !state.recording || state.demoMode) return;
-  els.gpsStatus.textContent = `GPS na pozadí ±${Math.round(accuracy)} m`;
+  els.gpsStatus.textContent = `GPS ±${Math.round(accuracy)} m · IMU aktivní`;
   if (accuracy > 80 && state.points.length > 0) return;
   ingestPoint({
     t: timestamp || Date.now(),
@@ -1976,7 +2199,13 @@ window.onNativeGpsPoint = (lat, lng, alt, speedMs, accuracy, timestamp) => {
     lng,
     alt: typeof alt === 'number' && !Number.isNaN(alt) ? alt : state.liveAltM,
     kmh: typeof speedMs === 'number' && speedMs >= 0 ? speedMs * 3.6 : null,
-    acc: accuracy
+    acc: accuracy,
+    gPeak: typeof gPeak === 'number' ? gPeak : 1.0,
+    gLat: typeof gLat === 'number' ? gLat : 0.0,
+    yawDegS: typeof yawDegS === 'number' ? yawDegS : 0.0,
+    vibRms: typeof vibRms === 'number' ? vibRms : 0.0,
+    turnsCum: typeof turnsCum === 'number' ? turnsCum : state.liveTurns,
+    imuState: typeof imuState === 'string' ? imuState : null
   });
 };
 
@@ -1993,12 +2222,12 @@ window.onNativeSyncBatch = (samples, sessionStartMs) => {
     els.startBtn.hidden = true;
     els.pauseBtn.hidden = false;
     els.stopBtn.hidden = false;
-    els.recState.textContent = 'Záznam aktivní (GPS v kapse)';
-    els.headerStatus.textContent = 'Záznam GPS na pozadí aktivní';
+    els.recState.textContent = 'Záznam aktivní (GPS + IMU v kapse)';
+    els.headerStatus.textContent = 'Záznam GPS + IMU na pozadí aktivní';
   }
   const lastRecordedT = state.points.length ? state.points[state.points.length - 1].t : 0;
   for (const s of samples) {
-    const [t, lat, lng, alt, speedMs, acc] = s;
+    const [t, lat, lng, alt, speedMs, acc, gPeak, gLat, yawDegS, vibRms, turnsCum, imuState] = s;
     if (t <= lastRecordedT) continue;
     ingestPoint(
       {
@@ -2007,7 +2236,13 @@ window.onNativeSyncBatch = (samples, sessionStartMs) => {
         lng,
         alt: typeof alt === 'number' && !Number.isNaN(alt) ? alt : state.liveAltM,
         kmh: typeof speedMs === 'number' && speedMs >= 0 ? speedMs * 3.6 : null,
-        acc
+        acc,
+        gPeak: typeof gPeak === 'number' ? gPeak : 1.0,
+        gLat: typeof gLat === 'number' ? gLat : 0.0,
+        yawDegS: typeof yawDegS === 'number' ? yawDegS : 0.0,
+        vibRms: typeof vibRms === 'number' ? vibRms : 0.0,
+        turnsCum: typeof turnsCum === 'number' ? turnsCum : state.liveTurns,
+        imuState: typeof imuState === 'string' ? imuState : null
       },
       true
     );
@@ -2019,6 +2254,12 @@ window.onNativeSyncBatch = (samples, sessionStartMs) => {
   renderSessionEfforts();
   redrawAllCanvases();
 };
+
+if (window.AndroidSkiBridge && typeof window.AndroidSkiBridge.getSensorSummary === 'function') {
+  try {
+    state.sensorSummary = window.AndroidSkiBridge.getSensorSummary() || state.sensorSummary;
+  } catch {}
+}
 
 window.onNativeGpsStatus = (msg) => {
   els.gpsStatus.textContent = msg;
