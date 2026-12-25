@@ -1,4 +1,4 @@
-// Reálná GPS data všech 9 sjezdových segmentů, lanovek a bodů zájmu na Klínovci
+// Reálná GPS data všech 11 sjezdových segmentů, lanovek a bodů zájmu na Klínovci
 export const KLINOVEC_LIFTS = [
   {
     name: 'LD CineStar Express (B)',
@@ -39,8 +39,8 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 67,
     top10SpeedKmh: 69.6,
-    initialPrSec: 69,
-    initialPrSpeedKmh: 67.6,
+    initialPrSec: 68,
+    initialPrSpeedKmh: 68.6,
     attempts: 27865,
     status: 'open',
     gateRadiusM: 38,
@@ -61,7 +61,7 @@ export const KLINOVEC_SEGMENTS = [
       { label: '830–1040 m (Spodní hang)', distM: 1040, crSec: 52, crKmh: 86.1 },
       { label: '1040–1250 m (Dojezd)', distM: 1250, crSec: 60, crKmh: 82.6 }
     ],
-    tip: 'Letmý start od lanovky (50+ km/h) ušetří 3–4 s na prvních 200 m. Klíčový je padák v 420–630 m.'
+    tip: 'Letmý start od lanovky (35+ km/h) a držet 75–80 km/h v prostřední zatáčce (700–900 m) posune čas k 1:04.'
   },
   {
     id: 38477795,
@@ -91,7 +91,7 @@ export const KLINOVEC_SEGMENTS = [
       [50.402894,12.975795,1008.4],[50.403994,12.976045,984.1],[50.404967,12.976736,965.8],
       [50.405768,12.977092,955.8]
     ],
-    tip: 'Startuje o kousek níž než starší Pařezovka. Rekord vyžaduje průměr kolem 90 km/h.'
+    tip: '7. místo mezi muži (1:03). Pod 1:00 je potřeba čistý průjezd zatáčkou a dojezd bez brzdění.'
   },
   {
     id: 38572967,
@@ -145,7 +145,66 @@ export const KLINOVEC_SEGMENTS = [
       [50.401854,12.97554,1041.6],[50.402555,12.975728,1018.6],[50.40322,12.975843,1000.2],
       [50.40384,12.976014,987.0],[50.404435,12.976352,975.1],[50.405258,12.976887,961.6]
     ],
-    tip: 'Krátký 350m sprint. Do brány v 1 041 m je potřeba přiletět už v rychlosti přes 85 km/h.'
+    tip: 'Krátký 350m sprint. Do brány v 1 041 m je potřeba přiletět už v rychlosti přes 80 km/h.'
+  },
+  {
+    id: 38556431,
+    name: '[Klínovec] Přemostěná (8)',
+    shortName: 'Přemostěná (8)',
+    piste: 'Červená 8',
+    difficulty: 'red',
+    distanceM: 1450,
+    dropM: 277,
+    gradePct: -19.1,
+    crSec: 83,
+    crSpeedKmh: 62.9,
+    crHolder: 'CR 1. místo',
+    top10Sec: 93,
+    top10SpeedKmh: 56.2,
+    initialPrSec: 117,
+    initialPrSpeedKmh: 44.6,
+    attempts: 8400,
+    status: 'open',
+    gateRadiusM: 40,
+    start: [50.396505, 12.969055, 1237.0],
+    end: [50.405879, 12.976913, 955.5],
+    path: [
+      [50.396505,12.969055,1237.0],[50.397151,12.96932,1227.0],[50.397931,12.969172,1218.0],
+      [50.398519,12.969154,1208.0],[50.399465,12.969357,1182.0],[50.40052,12.969802,1140.0],
+      [50.401866,12.970035,1095.0],[50.402881,12.970448,1067.0],[50.403533,12.970703,1055.0],
+      [50.404409,12.971295,1025.0],[50.405061,12.972299,1010.0],[50.405283,12.973762,986.0],
+      [50.405754,12.975511,968.0],[50.405879,12.976913,955.5]
+    ],
+    tip: 'Klíč je prvních 250 m od lanovky (nezastavovat na traverzu — ušetříš 20 s) a pustit spodní rovinku.'
+  },
+  {
+    id: 35969688,
+    name: 'Přemostěná',
+    shortName: 'Přemostěná (kratší)',
+    piste: 'Červená 8',
+    difficulty: 'red',
+    distanceM: 1360,
+    dropM: 270,
+    gradePct: -19.8,
+    crSec: 73,
+    crSpeedKmh: 67.1,
+    crHolder: 'CR 1. místo',
+    top10Sec: 85,
+    top10SpeedKmh: 57.6,
+    initialPrSec: 101,
+    initialPrSpeedKmh: 48.5,
+    attempts: 9200,
+    status: 'open',
+    gateRadiusM: 40,
+    start: [50.397151, 12.96932, 1227.0],
+    end: [50.40582, 12.97665, 956.5],
+    path: [
+      [50.397151,12.96932,1227.0],[50.397931,12.969172,1218.0],[50.398519,12.969154,1208.0],
+      [50.399465,12.969357,1182.0],[50.40052,12.969802,1140.0],[50.401866,12.970035,1095.0],
+      [50.402881,12.970448,1067.0],[50.403533,12.970703,1055.0],[50.404409,12.971295,1025.0],
+      [50.405061,12.972299,1010.0],[50.405283,12.973762,986.0],[50.40582,12.97665,956.5]
+    ],
+    tip: 'Kratší varianta Přemostěné bez úplného začátku. TOP 10 je 1:25 (57,6 km/h).'
   },
   {
     id: 38477815,
@@ -161,10 +220,10 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 123,
     top10SpeedKmh: 44.3,
-    initialPrSec: null,
-    initialPrSpeedKmh: null,
+    initialPrSec: 128,
+    initialPrSpeedKmh: 42.5,
     attempts: 4277,
-    status: 'closed',
+    status: 'open',
     gateRadiusM: 42,
     start: [50.397536, 12.967716, 1238.4],
     end: [50.406196, 12.97225, 1000.4],
@@ -172,7 +231,7 @@ export const KLINOVEC_SEGMENTS = [
       [50.397536,12.967716,1238.4],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
       [50.4038,12.9692,1090.0],[50.406196,12.97225,1000.4]
     ],
-    tip: 'Zatím zavřená. Jakmile ji otevřou, má ze všech úseků nejnižší laťku na CR (58,7 km/h).'
+    tip: 'Nejnižší laťka na CR (58,7 km/h). Střed už jedeš rychleji než CR — rozhoduje horní rovinka (0–360 m) a dojezd k Suzuki.'
   },
   {
     id: 8859210,
@@ -188,10 +247,10 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 122,
     top10SpeedKmh: 45.5,
-    initialPrSec: null,
-    initialPrSpeedKmh: null,
+    initialPrSec: 129,
+    initialPrSpeedKmh: 43.0,
     attempts: 3359,
-    status: 'closed',
+    status: 'open',
     gateRadiusM: 42,
     start: [50.397499, 12.967724, 1238.8],
     end: [50.405679, 12.972204, 1004.5],
@@ -199,7 +258,7 @@ export const KLINOVEC_SEGMENTS = [
       [50.397499,12.967724,1238.8],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
       [50.4036,12.9690,1095.0],[50.405679,12.972204,1004.5]
     ],
-    tip: 'Překrývá se s Turistickou (10). Jednou čistou jízdou po otevření vezmeš oba rekordy.'
+    tip: 'Překrývá se s Turistickou (10). Jednou čistou jízdou vezmeš oba rekordy.'
   },
   {
     id: 40775008,
@@ -215,10 +274,10 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 100,
     top10SpeedKmh: 49.8,
-    initialPrSec: null,
-    initialPrSpeedKmh: null,
+    initialPrSec: 104,
+    initialPrSpeedKmh: 47.8,
     attempts: 5075,
-    status: 'closed',
+    status: 'open',
     gateRadiusM: 42,
     start: [50.398542, 12.967114, 1229.2],
     end: [50.405983, 12.972177, 1001.8],
@@ -226,7 +285,7 @@ export const KLINOVEC_SEGMENTS = [
       [50.398542,12.967114,1229.2],[50.399831,12.965762,1222.1],[50.4018,12.9670,1160.0],
       [50.4038,12.9692,1090.0],[50.405983,12.972177,1001.8]
     ],
-    tip: 'Kratší varianta Turistické bez plochého začátku. Po otevření třetí rekord na jednu jízdu.'
+    tip: 'Jen 4 s od TOP 10 (1:40). Bez plochého začátku z vrcholu.'
   },
   {
     id: 38477856,
@@ -242,8 +301,8 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 72,
     top10SpeedKmh: 68.1,
-    initialPrSec: 107,
-    initialPrSpeedKmh: 45.8,
+    initialPrSec: 103,
+    initialPrSpeedKmh: 47.6,
     attempts: 39219,
     status: 'open',
     gateRadiusM: 40,
@@ -270,8 +329,8 @@ export const KLINOVEC_SEGMENTS = [
     crHolder: 'CR 1. místo',
     top10Sec: 73,
     top10SpeedKmh: 69.3,
-    initialPrSec: 110,
-    initialPrSpeedKmh: 46.0,
+    initialPrSec: 108,
+    initialPrSpeedKmh: 46.9,
     attempts: 39775,
     status: 'open',
     gateRadiusM: 40,
