@@ -1,14 +1,13 @@
-# Klínovec Ski Tracker (PWA)
+# Klínovec Ski Tracker (Android APK v1.3.0)
 
-Mobilní webová aplikace pro záznam sjezdového lyžování na Klínovci s okamžitým vyhodnocením všech 9 rychlostních úseků hned po průjezdu cílovou bránou a exportem do Stravy.
+Mobilní aplikace pro záznam sjezdového lyžování na Klínovci se senzorovou fúzí (**GPS + Gyroskop + Akcelerometr + Gravitace + volitelně Barometr**), okamžitým vyhodnocením všech **11 rychlostních úseků** hned po dojezdu a exportem do Stravy.
 
-## Co aplikace umí
-- **Živý GPS záznam:** měří rychlost, maximálku, vzdálenost, klesání, přesnost GPS a hlídá Wake Lock (nezhasíná displej).
-- **Všech 9 sjezdových úseků Klínovce:** skutečné GPS brány startu a cíle pro Pařezovku (4 úseky), Turistickou (3 úseky) a Dámskou (2 úseky) včetně rekordů CR, TOP 10 a tvých osobních rekordů.
-- **Okamžité vyhodnocení po dojezdu:** ve chvíli, kdy projedeš cílem úseku, vyskočí výsledková karta (čas, rozdíl k CR a PR, 6 mezičasů na Pařezovce proti CR 1:00, mini-mapa stopy s grafem rychlosti) a volitelně se výsledek ohlásí česky hlasem do sluchátek.
-- **Demo simulátor:** umožní otestovat všechny funkce doma bez pohybu na svahu.
-- **Export do Stravy:** jedním kliknutím stáhne validní `.gpx` soubor (`AlpineSki`) připravený pro nahrání na `https://www.strava.com/upload/select`, případně umí přímý upload přes vlastní Strava API v3 Access Token.
+## Co aplikace umí (v1.3.0)
+- **GPS + IMU na pozadí v kapse (`ForegroundService`):** měří 1 Hz GPS společně s gyroskopem, akcelerometrem a gravitací (50 Hz při sjezdu, automatický úsporný režim na lanovce) i se zamčeným displejem.
+- **Konec falešných startů na lanovce (Lift-Lock + směrová kontrola + kontrola středu):** brány sepnou jen při reálném sjezdu správným směrem a s průjezdem středem sjezdovky (přesnost času kolem ±1 s oproti Stravě).
+- **Senzorová telemetrie:** živé i sektorové přetížení **G-síla**, počítání **oblouků** z gyroskopu nezávisle na poloze telefonu v kapse, index vibrací/tvrdosti sjezdovky a export plné **IMU JSON** telemetrie.
+- **Všech 11 sjezdových úseků Klínovce:** Pařezovka (4), Přemostěná (2), Turistická (3) a Dámská (2).
+- **Export do Stravy:** uloží validní `.gpx` (`AlpineSki`) do Stažených souborů a rovnou otevře nahrání na Stravu (`https://www.strava.com/upload/select`).
 
-## Jak spustit
-- **Na počítači:** spusť lokální server ve složce projektu (např. `python -m http.server 8090`) a otevři `http://localhost:8090`.
-- **Na mobilu na sjezdovce (kvůli GPS):** prohlížeče vyžadují **HTTPS**. Stačí složku nahrát na GitHub Pages (zdarma HTTPS) a na mobilu zvolit **Přidat na plochu** — aplikace pak funguje i offline bez signálu díky Service Workeru.
+## Stažení Android APK
+Nejnovější verzi `.apk` najdeš v sekci **Releases** tohoto repozitáře.
