@@ -16,7 +16,7 @@
         <img src="./icon.svg" alt="" width="28" height="28" class="brand-icon" />
         <div>
           <h1>Klínovec Ski Tracker</h1>
-          <p id="headerStatus" class="subtitle">GPS připraveno · 9 sjezdových úseků</p>
+          <p id="headerStatus" class="subtitle">GPS + IMU připraveno · 11 sjezdových úseků</p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -32,7 +32,7 @@
     <nav class="tabs desktop-tabs" aria-label="Hlavní navigace">
       <button type="button" class="tab is-active" data-tab="ride">Jízda</button>
       <button type="button" class="tab" data-tab="map">Mapa</button>
-      <button type="button" class="tab" data-tab="segments">Úseky (9)</button>
+      <button type="button" class="tab" data-tab="segments">Úseky (11)</button>
       <button type="button" class="tab" data-tab="history">Jízdy a Strava</button>
     </nav>
   </header>
@@ -103,6 +103,14 @@
             <span>Osobní rekord</span>
             <strong id="resPrDiff" class="mono">Nový PR</strong>
           </div>
+          <div class="result-box">
+            <span>Max G / Oblouky</span>
+            <strong id="resImu" class="mono">1,0 G · 0 obl.</strong>
+          </div>
+          <div class="result-box">
+            <span>Tvrdost / Vibrace</span>
+            <strong id="resVib" class="mono">Klidný sníh</strong>
+          </div>
         </div>
 
         <div id="resSplitsWrap" class="splits-wrap" hidden>
@@ -122,7 +130,7 @@
           <span id="sessionEffortsCount" class="mono muted">0 úseků</span>
         </div>
         <div id="sessionEffortsList" class="efforts-list">
-          <p class="empty-note">Jakmile projedeš kterýkoli z 9 úseků Klínovce, tady hned uvidíš přesný čas, rychlost a rozdíl k CR.</p>
+          <p class="empty-note">Jakmile projedeš kterýkoli z 11 úseků Klínovce, tady hned uvidíš přesný čas, rychlost, G-sílu, oblouky a rozdíl k CR.</p>
         </div>
       </div>
 
@@ -170,6 +178,14 @@
             <span>Výška / GPS</span>
             <strong id="liveAlt" class="mono">1 233 m</strong>
           </div>
+          <div class="metric-cell">
+            <span>G-síla / Oblouky</span>
+            <strong id="liveGTurns" class="mono">1,0 G · 0 obl.</strong>
+          </div>
+          <div class="metric-cell">
+            <span>Senzory (IMU)</span>
+            <strong id="liveImuBadge" class="mono">Gyro + Akcel</strong>
+          </div>
         </div>
 
         <div class="primary-actions">
@@ -189,6 +205,7 @@
             <select id="demoSelect" class="select-input">
               <option value="parezovka-cr">Pařezovka: útok na CR (~58 s)</option>
               <option value="parezovka-pr">Pařezovka: běžná jízda (~1:16)</option>
+              <option value="premostena">Přemostěná (8): sjezd (~1:36)</option>
               <option value="damska">Dámská: rychlý sjezd (~1:10)</option>
               <option value="turisticka">Turistická 10: útok na 3 CR (~1:28)</option>
             </select>
@@ -252,11 +269,11 @@
     <section id="tab-segments" class="view">
       <div class="panel">
         <div class="panel-head">
-          <h2>Všech 9 sjezdových úseků Klínovce</h2>
+          <h2>Všech 11 sjezdových úseků Klínovce</h2>
           <div class="filter-group">
-            <button type="button" class="filter-btn is-active" data-filter="all">Vše (9)</button>
-            <button type="button" class="filter-btn" data-filter="open">Otevřené (6)</button>
-            <button type="button" class="filter-btn" data-filter="closed">Turistická (3)</button>
+            <button type="button" class="filter-btn is-active" data-filter="all">Vše (11)</button>
+            <button type="button" class="filter-btn" data-filter="red">Červené (5)</button>
+            <button type="button" class="filter-btn" data-filter="blue">Modré (6)</button>
           </div>
         </div>
         <div id="segmentsList" class="segments-table-wrap"></div>
