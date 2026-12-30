@@ -1110,6 +1110,16 @@ function updateActiveSegmentBanner() {
   els.activeSegDelta.className = `mono ${estDelta <= 0 ? 'is-fast' : 'is-close'}`;
 }
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
 function renderSessionEfforts() {
   const n = state.sessionEfforts.length;
   els.sessionEffortsCount.textContent = n === 1 ? '1 úsek' : `${n} úseků`;
@@ -1123,8 +1133,8 @@ function renderSessionEfforts() {
       (e, idx) => `
     <div class="effort-item" data-effort-idx="${idx}">
       <div class="effort-meta">
-        <strong>${e.segName}</strong>
-        <span class="muted">${e.piste} · prům. ${fmtNum(e.avgKmh)} · max ${fmtNum(e.maxKmh)} km/h · ${fmtNum(e.maxG || 1.0, 1)} G · ${e.turns || 0} obl.</span>
+        <strong>${escapeHtml(e.segName)}</strong>
+        <span class="muted">${escapeHtml(e.piste)} · prům. ${fmtNum(e.avgKmh)} · max ${fmtNum(e.maxKmh)} km/h · ${fmtNum(e.maxG || 1.0, 1)} G · ${Number(e.turns) || 0} obl.</span>
       </div>
       <div class="effort-stats">
         <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
@@ -2077,8 +2087,8 @@ function renderHistory() {
               (e) => `
           <div class="he-row">
             <div>
-              <strong>${e.segName}</strong>
-              <div class="muted">prům. ${fmtNum(e.avgKmh, 1)} · max ${fmtNum(e.maxKmh, 1)} km/h${e.maxG ? ` · ${fmtNum(e.maxG, 1)} G · ${e.turns || 0} obl.` : ''}</div>
+              <strong>${escapeHtml(e.segName)}</strong>
+              <div class="muted">prům. ${fmtNum(e.avgKmh, 1)} · max ${fmtNum(e.maxKmh, 1)} km/h${e.maxG ? ` · ${fmtNum(e.maxG, 1)} G · ${Number(e.turns) || 0} obl.` : ''}</div>
             </div>
             <div class="he-right">
               <strong class="mono effort-time-big">${fmtSec(e.timeSec, 1)}</strong>
@@ -2092,23 +2102,23 @@ function renderHistory() {
       <article class="history-card">
         <div class="history-top">
           <div>
-            <strong>${run.title}</strong>
-            <div class="muted">${dt}${run.maxG ? ` · Max ${fmtNum(run.maxG, 1)} G · ${run.turns || 0} oblouků` : ''}</div>
+            <strong>${escapeHtml(run.title)}</strong>
+            <div class="muted">${escapeHtml(dt)}${run.maxG ? ` · Max ${fmtNum(run.maxG, 1)} G · ${Number(run.turns) || 0} oblouků` : ''}</div>
           </div>
           <span class="mono muted">${run.points.length} bodů</span>
         </div>
         <div class="history-metrics">
           <div><span class="muted">Doba</span><div class="mono"><strong>${fmtClockHms(run.durationSec * 1000)}</strong></div></div>
           <div><span class="muted">Vzdálenost</span><div class="mono"><strong>${fmtNum(run.distanceM / 1000, 2)} km</strong></div></div>
-          <div><span class="muted">Sjezdy / Klesání</span><div class="mono"><strong>${run.runCount || 1}x · ${run.dropM} m</strong></div></div>
+          <div><span class="muted">Sjezdy / Klesání</span><div class="mono"><strong>${Number(run.runCount) || 1}x · ${Number(run.dropM) || 0} m</strong></div></div>
           <div><span class="muted">Max rychlost</span><div class="mono"><strong>${fmtNum(run.maxSpeedKmh, 1)} km/h</strong></div></div>
         </div>
         ${effortsHtml}
         <div class="history-actions">
-          <button type="button" class="btn-primary btn-small strava-gpx-btn" data-id="${run.id}">Uložit GPX + Otevřít Stravu</button>
-          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${run.id}">Sdílet GPX</button>
-          <button type="button" class="btn-secondary btn-small dl-json-btn" data-id="${run.id}">IMU JSON</button>
-          <button type="button" class="btn-ghost btn-small del-run-btn" data-id="${run.id}">Smazat</button>
+          <button type="button" class="btn-primary btn-small strava-gpx-btn" data-id="${escapeHtml(run.id)}">Uložit GPX + Otevřít Stravu</button>
+          <button type="button" class="btn-secondary btn-small dl-gpx-btn" data-id="${escapeHtml(run.id)}">Sdílet GPX</button>
+          <button type="button" class="btn-secondary btn-small dl-json-btn" data-id="${escapeHtml(run.id)}">IMU JSON</button>
+          <button type="button" class="btn-ghost btn-small del-run-btn" data-id="${escapeHtml(run.id)}">Smazat</button>
         </div>
       </article>`;
     })
